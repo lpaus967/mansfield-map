@@ -1,7 +1,7 @@
 import type { BasemapStyle, LayerVisibility } from "../types/map";
 
 /** Map key on a small sign plank. Lists only what is switched on. */
-const MapKey = ({ layers, style }: { layers: LayerVisibility; style: BasemapStyle }) => {
+const MapKey = ({ layers, style, windShown }: { layers: LayerVisibility; style: BasemapStyle; windShown: boolean }) => {
   const light = style === "outdoors";
   return (
     <div className="plank key" aria-label="Map key">
@@ -29,6 +29,12 @@ const MapKey = ({ layers, style }: { layers: LayerVisibility; style: BasemapStyl
             Cliff band, over 50°
           </div>
         </>
+      )}
+      {layers.wind && windShown && (
+        <div className="key-r">
+          <i className={light ? "sw-wind" : "sw-wind on-dark"} />
+          Wind, faster streaks are stronger
+        </div>
       )}
       {layers.snowIndex && (
         <div className="key-r">

@@ -7,6 +7,8 @@ import MapKey from "./MapKey";
 import { useMapLayers } from "../hooks/useMapLayers";
 import { sampleProfile } from "../utils/elevation";
 import { calculateDistance } from "../utils/mapUtils";
+import { WindLayer, type WindStatus } from "../wind/windLayer";
+import { LINE_DESCRIPTIONS } from "../data/lineDescriptions";
 import {
   BASEMAP_STYLES,
   MANSFIELD_CENTER,
@@ -29,6 +31,7 @@ const DEFAULT_LAYERS: LayerVisibility = {
   cliffs: true,
   snowIndex: true,
   terrain3d: true,
+  wind: false,
 };
 
 const EXAGGERATION = 1.2;
@@ -65,7 +68,13 @@ const Map = ({ token }: MapProps) => {
 
   const isMobile = usePhone();
   const [style, setStyle] = useState<BasemapStyle>(() => stored("mm.style", "outdoors"));
-  const [layers, setLayers] = useState<LayerVisibility>(() => ({ ...DEFAULT_LAYERS, ...stored("mm.layers", {}) }));
+  const [layers, setLayers] = useState<LayerVisibility>(() => {
+    const v = { ...DEFAULT_LAYERS, ...stored<Partial<LayerVisibility>>("mm.layers", {}) };
+    // wind draws only on the flat map
+    return v.wind ? { ...v, terrain3d: false } : v;
+  });
+  const [windStatus, setWindStatus] = useState<WindStatus>({ state: "off" });
+  const wind = useRef<WindLayer | null>(null);
   const [units, setUnits] = useState<Units>(() => stored("mm.units", "imperial"));
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [trail, setTrail] = useState<Trail | null>(null);
@@ -112,7 +121,7 @@ const Map = ({ token }: MapProps) => {
       setTrail({
         id,
         name: (p.title || "Unnamed line").trim(),
-        description: (p.description || "").trim(),
+        description: (LINE_DESCRIPTIONS[id] ?? p.description ?? "").trim(),
         color: p.stroke || th.yellow,
         coordinates: coords,
         elevationData: null,
@@ -145,6 +154,7 @@ const Map = ({ token }: MapProps) => {
     setupMapLayers(s, v);
     applyTerrain(v.terrain3d);
     m.setFog(FOG[s]);
+    wind.current?.setDark(s !== "outdoors");
   }, [setupMapLayers, applyTerrain]);
 
   // load line metadata for search and for full-resolution geometry
@@ -196,7 +206,12 @@ const Map = ({ token }: MapProps) => {
     m.addControl(new mapboxgl.AttributionControl({ compact: true }), "bottom-right");
 
     m.on("style.load", onStyleLoaded);
+    wind.current = new WindLayer(m, setWindStatus);
+    wind.current.setDark(live.current.style !== "outdoors");
+    m.once("load", () => wind.current?.setOn(live.current.layers.wind));
     return () => {
+      wind.current?.destroy();
+      wind.current = null;
       m.remove();
       map.current = null;
     };
@@ -223,16 +238,19 @@ const Map = ({ token }: MapProps) => {
 
   const handleLayerChange = (key: keyof LayerVisibility, value: boolean) => {
     const next = { ...layers, [key]: value };
+    // Wind particles are drawn flat, so Wind and 3D take turns.
+    if (key === "wind" && value) next.terrain3d = false;
+    if (key === "terrain3d" && value) next.wind = false;
     setLayers(next);
     live.current.layers = next;
     const m = map.current;
     if (!m) return;
-    if (key === "terrain3d") {
-      applyTerrain(value);
-      m.easeTo({ pitch: value ? 60 : 0, duration: 900 });
-    } else {
-      applyVisibility(next);
+    if (next.terrain3d !== layers.terrain3d) {
+      applyTerrain(next.terrain3d);
+      m.easeTo({ pitch: next.terrain3d ? 60 : 0, duration: 900 });
     }
+    if (next.wind !== layers.wind) wind.current?.setOn(next.wind);
+    applyVisibility(next);
   };
 
   const handleProfileHover = useCallback((c: [number, number] | null) => {
@@ -253,7 +271,7 @@ const Map = ({ token }: MapProps) => {
 
   const closeTrail = useCallback(() => select(null), [select]);
   const zoomToTrail = useCallback(() => trail && zoomTo(trail.coordinates), [trail, zoomTo]);
-  const hasKey = layers.trails || layers.cliffs || layers.snowIndex;
+  const hasKey = layers.trails || layers.cliffs || layers.snowIndex || layers.wind;
   const showKey = hasKey && (!isMobile || (!trail && !optionsOpen));
 
   const notice = trail && (
@@ -279,6 +297,7 @@ const Map = ({ token }: MapProps) => {
           layers={layers}
           onLayerChange={handleLayerChange}
           compact={isMobile}
+          wind={windStatus}
           optionsOpen={optionsOpen}
           onToggleOptions={() => setOptionsOpen((o) => !o)}
         />
@@ -287,7 +306,7 @@ const Map = ({ token }: MapProps) => {
 
       {isMobile && notice && !optionsOpen && <div className="sheet">{notice}</div>}
 
-      {showKey && <MapKey layers={layers} style={style} />}
+      {showKey && <MapKey layers={layers} style={style} windShown={windStatus.state === "shown"} />}
     </div>
   );
 };

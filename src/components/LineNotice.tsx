@@ -174,7 +174,26 @@ const LineNotice = ({ trail, units, onClose, onZoomTo, onHover }: LineNoticeProp
             <div className="reading">Reading the terrain…</div>
           )}
 
-          {trail.description ? <p className="desc">{trail.description}</p> : <p className="desc none">No write-up for this line yet.</p>}
+          {trail.description ? (
+            <div className="desc">
+              {trail.description
+                .split(/\n+/)
+                .map((para) => para.trim())
+                .filter(Boolean)
+                .map((para, i) =>
+                  para.startsWith("History:") ? (
+                    <p key={i} className="history">
+                      <b>History</b>
+                      {para.slice("History:".length)}
+                    </p>
+                  ) : (
+                    <p key={i}>{para}</p>
+                  )
+                )}
+            </div>
+          ) : (
+            <p className="desc none">No write-up for this line yet.</p>
+          )}
 
           <div className="foot">
             <button className="btn" onClick={onZoomTo}>

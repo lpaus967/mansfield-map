@@ -1,6 +1,8 @@
 import { useId, useMemo, useState } from "react";
 import { BASEMAP_STYLES, MANSFIELD_CENTER, type BasemapStyle, type LayerVisibility, type TrailSummary, type Units } from "../types/map";
 import { fmtDistance } from "../utils/format";
+import type { WindStatus } from "../wind/windLayer";
+import { updatedAgo } from "../wind/hrrr";
 
 const BASES: Array<{ value: BasemapStyle; label: string }> = [
   { value: "outdoors", label: "Chart" },
@@ -14,8 +16,34 @@ const LAYERS: Array<{ key: keyof LayerVisibility; label: string; hint: string }>
   { key: "snowIndex", label: "Snow", hint: "Where snow tends to last longest, from aspect, slope, elevation and wind. A tendency, not a report." },
   { key: "contours", label: "Contours", hint: "Contour lines" },
   { key: "hillshade", label: "Relief", hint: "Relief shading from the lidar" },
-  { key: "terrain3d", label: "3D", hint: "Tilt the map and show the terrain in 3D" },
+  { key: "terrain3d", label: "3D", hint: "Tilt the map and show the terrain in 3D (turns off Wind)" },
+  { key: "wind", label: "Wind", hint: "This hour's forecast wind, 10 m above ground, from NOAA HRRR (turns off 3D)" },
 ];
+
+const COMPASS16 = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+
+/** "Summit wind WNW 14 mph", or what the layer is doing instead. */
+const WindLine = ({ status, units }: { status: WindStatus; units: Units }) => {
+  if (status.state === "loading") return <p className="wind-line">Reading the wind forecast…</p>;
+  if (status.state === "unavailable") return <p className="wind-line">The wind forecast isn’t available right now.</p>;
+  if (status.state !== "shown") return null;
+  const s = status.summit;
+  const speed = s ? (units === "imperial" ? `${Math.round(s.speedMs * 2.23694)} mph` : `${Math.round(s.speedMs * 3.6)} km/h`) : null;
+  return (
+    <p className="wind-line">
+      {s && speed && (
+        <>
+          <span className="routed wind-now">
+            Summit wind {s.speedMs < 0.5 ? "calm" : `${COMPASS16[Math.round(s.fromDeg / 22.5) % 16]} ${speed}`}
+          </span>
+          <br />
+        </>
+      )}
+      Forecast for this hour, 10 m above ground. NOAA HRRR{status.generatedAt && status.checkedAt ? `, ${updatedAgo(status.generatedAt, status.checkedAt)}` : ""}
+      {status.stale ? " (running late)" : ""}.
+    </p>
+  );
+};
 
 /** Thumbnail of each basemap over the mountain, from the Static Images API. */
 const thumb = (style: BasemapStyle, token: string) => {
@@ -36,6 +64,7 @@ interface TrailSignProps {
   onLayerChange: (key: keyof LayerVisibility, on: boolean) => void;
   /** phone layout: map options fold away behind a button */
   compact: boolean;
+  wind: WindStatus;
   optionsOpen: boolean;
   onToggleOptions: () => void;
 }
@@ -176,6 +205,7 @@ const TrailSign = (p: TrailSignProps) => {
               </button>
             </span>
           </div>
+          {p.layers.wind && <WindLine status={p.wind} units={p.units} />}
         </div>
       )}
     </div>

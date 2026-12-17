@@ -152,12 +152,20 @@ button { font: inherit; color: inherit; }
 
 .desc { margin: 12px 0 0; font-size: 15px; line-height: 1.55; text-wrap: pretty; }
 .desc.none { color: var(--ink-2); font-style: italic; }
+.desc p { margin: 0; }
+.desc p + p { margin-top: 8px; }
+.desc .history { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--rule); font-size: 13.5px; color: var(--ink-2); }
+.desc .history b { color: var(--ink); font-weight: 700; margin-right: 2px; }
 .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--rule); font-size: 13.5px; }
 .btn { all: unset; cursor: pointer; font-weight: 600; border-bottom: 2px solid var(--yellow); line-height: 1.2; }
 .btn:hover { background: #efe2bd; }
 .close { all: unset; cursor: pointer; color: var(--ink-2); }
 .close:hover { color: var(--ink); text-decoration: underline; }
 .btn:focus-visible, .close:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+.wind-line { margin: 10px 0 0; font-size: 12px; line-height: 1.45; color: var(--route-dim); }
+.wind-now { font-size: 13px; color: var(--yellow); letter-spacing: 0.08em; display: inline-block; margin-bottom: 3px; }
+.wind-canvas { position: absolute; top: 0; left: 0; pointer-events: none; }
 
 /* ---------- map key ---------- */
 .key { position: absolute; right: 14px; bottom: 44px; z-index: 2; padding: 12px 16px 11px; font-size: 12.5px; min-width: 196px; }
@@ -166,6 +174,8 @@ button { font: inherit; color: inherit; }
 .key-r i { width: 20px; height: 9px; border-radius: 1px; flex: none; }
 .key-r i.sw-line { background: #3b2f25; box-shadow: 0 0 0 1.5px var(--route); height: 4px; }
 .key-r i.sw-line.on-dark { background: var(--route); box-shadow: 0 0 0 1.5px var(--wood-dark); }
+.key-r i.sw-wind { height: 2px; background: #1f4a63; box-shadow: 0 0 0 1.5px rgba(244, 238, 223, 0.8); }
+.key-r i.sw-wind.on-dark { background: #ffffff; box-shadow: 0 0 0 1.5px rgba(20, 15, 10, 0.6); }
 .key-r i.sw-sel { background: var(--yellow); box-shadow: 0 0 0 1.5px var(--wood-dark); height: 5px; }
 
 /* ---------- phone ---------- */
