@@ -7,7 +7,7 @@ import {
   type BasemapStyle,
   type LayerVisibility,
 } from "../types/map";
-import { ui } from "../theme";
+import { th } from "../theme";
 
 const TRAILS = "backCountry";
 
@@ -19,14 +19,14 @@ const LAYER_ORDER = [
   "contours",
   "trails-casing",
   "trails-line",
-  "trails-selected-glow",
+  "trails-selected-casing",
   "trails-selected",
   "trails-label",
 ];
 
 /** Which map layers each UI toggle controls. */
 const TOGGLE_LAYERS: Partial<Record<keyof LayerVisibility, string[]>> = {
-  trails: ["trails-casing", "trails-line", "trails-selected-glow", "trails-selected", "trails-label"],
+  trails: ["trails-casing", "trails-line", "trails-selected-casing", "trails-selected", "trails-label"],
   hillshade: ["hillshade"],
   contours: ["contours"],
   cliffs: ["cliff-areas-layer"],
@@ -35,10 +35,12 @@ const TOGGLE_LAYERS: Partial<Record<keyof LayerVisibility, string[]>> = {
 
 const isLight = (style: BasemapStyle) => style === "outdoors";
 
+// Lines are drawn like the trail map at a trailhead kiosk: dark wood on the light chart,
+// routed cream on aerial and dark. The selected line is sign-paint yellow on a dark casing.
 const lineColors = (style: BasemapStyle) =>
   isLight(style)
-    ? { line: "#111827", hover: "#000000", casing: "rgba(255,255,255,0.85)", contour: "#1f2937", label: "#111827", halo: "rgba(255,255,255,0.9)" }
-    : { line: "#F5F7FA", hover: "#FFFFFF", casing: "rgba(8,10,14,0.75)", contour: "#FFFFFF", label: "#F5F7FA", halo: "rgba(8,10,14,0.85)" };
+    ? { line: "#3b2f25", casing: "rgba(241,230,200,0.95)", contour: "#6a5a48", label: "#3b2f25", halo: th.paper }
+    : { line: th.route, casing: "rgba(43,33,24,0.8)", contour: th.route, label: th.route, halo: th.woodDark };
 
 export interface MapLayerCallbacks {
   /** a line on the map was clicked (null = empty map clicked) */
@@ -67,7 +69,7 @@ export const useMapLayers = (
     const m = map.current;
     if (!m) return;
     const filter: mapboxgl.FilterSpecification = ["==", ["get", "id"], selectedId.current ?? "__none__"];
-    for (const id of ["trails-selected", "trails-selected-glow"]) if (m.getLayer(id)) m.setFilter(id, filter);
+    for (const id of ["trails-selected", "trails-selected-casing"]) if (m.getLayer(id)) m.setFilter(id, filter);
   }, [map]);
 
   const setSelected = useCallback(
@@ -150,11 +152,11 @@ export const useMapLayers = (
       source: "mapbox-dem",
       layout: { visibility: vis(v.hillshade) },
       paint: {
-        "hillshade-exaggeration": isLight(style) ? 0.55 : 0.8,
+        "hillshade-exaggeration": isLight(style) ? 0.45 : 0.8,
         "hillshade-illumination-direction": 315,
-        "hillshade-shadow-color": isLight(style) ? "#3b4a5c" : "#000000",
+        "hillshade-shadow-color": isLight(style) ? "#4a4036" : "#000000",
         "hillshade-highlight-color": "#ffffff",
-        "hillshade-accent-color": isLight(style) ? "#3b4a5c" : "#000000",
+        "hillshade-accent-color": isLight(style) ? "#4a4036" : "#000000",
       },
     });
     add({
@@ -162,14 +164,14 @@ export const useMapLayers = (
       type: "raster",
       source: "snow-probability-raster",
       layout: { visibility: vis(v.snowIndex) },
-      paint: { "raster-opacity": 0.6, "raster-fade-duration": 150 },
+      paint: { "raster-opacity": isLight(style) ? 0.5 : 0.45, "raster-fade-duration": 150 },
     });
     add({
       id: "cliff-areas-layer",
       type: "raster",
       source: "cliff-areas-raster",
       layout: { visibility: vis(v.cliffs) },
-      paint: { "raster-opacity": 0.85, "raster-fade-duration": 150 },
+      paint: { "raster-opacity": isLight(style) ? 0.75 : 0.85, "raster-fade-duration": 150 },
     });
     add({
       id: "contours",
@@ -199,7 +201,7 @@ export const useMapLayers = (
       source: TRAILS,
       layout: { visibility: vis(v.trails), "line-join": "round", "line-cap": "round" },
       paint: {
-        "line-color": ["case", ["boolean", ["feature-state", "hover"], false], ui.accent, c.line],
+        "line-color": ["case", ["boolean", ["feature-state", "hover"], false], th.yellow, c.line],
         // zoom must be the outermost expression; hover switches the width at each stop
         "line-width": [
           "interpolate", ["linear"], ["zoom"],
@@ -209,12 +211,12 @@ export const useMapLayers = (
       },
     });
     add({
-      id: "trails-selected-glow",
+      id: "trails-selected-casing",
       type: "line",
       source: TRAILS,
       filter: ["==", ["get", "id"], "__none__"],
       layout: { visibility: vis(v.trails), "line-join": "round", "line-cap": "round" },
-      paint: { "line-color": ui.accent, "line-width": zw(10, 22), "line-blur": zw(6, 12), "line-opacity": 0.55 },
+      paint: { "line-color": th.woodDark, "line-width": zw(6, 11) },
     });
     add({
       id: "trails-selected",
@@ -222,7 +224,7 @@ export const useMapLayers = (
       source: TRAILS,
       filter: ["==", ["get", "id"], "__none__"],
       layout: { visibility: vis(v.trails), "line-join": "round", "line-cap": "round" },
-      paint: { "line-color": ui.accent, "line-width": zw(3, 6) },
+      paint: { "line-color": th.yellow, "line-width": zw(3, 6) },
     });
     add({
       id: "trails-label",

@@ -163,3 +163,35 @@ export const PITCH_CLASSES = [
 
 export const pitchColor = (deg: number) =>
   (PITCH_CLASSES.find((c) => deg < c.max) ?? PITCH_CLASSES[PITCH_CLASSES.length - 1]).color;
+
+const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+
+/** Which way the line falls, from its highest to its lowest point: what skiers call its aspect. */
+export const aspectOf = (pts: ElevationPoint[]) => {
+  if (pts.length < 2) return "";
+  let hi = pts[0];
+  let lo = pts[0];
+  for (const p of pts) {
+    if (p.elevation > hi.elevation) hi = p;
+    if (p.elevation < lo.elevation) lo = p;
+  }
+  const [x1, y1] = hi.coordinates;
+  const [x2, y2] = lo.coordinates;
+  const dx = (x2 - x1) * Math.cos((y1 * Math.PI) / 180);
+  const bearing = ((Math.atan2(dx, y2 - y1) * 180) / Math.PI + 360) % 360;
+  return COMPASS[Math.round(bearing / 45) % 8];
+};
+
+/** Stretches of the line at or above `min` degrees, as [startKm, endKm]. */
+export const steepRuns = (pts: ElevationPoint[], pitch: number[], min: number) => {
+  const runs: Array<[number, number]> = [];
+  let start: number | null = null;
+  pts.forEach((p, i) => {
+    if (pitch[i] >= min && start === null) start = p.distance;
+    if ((pitch[i] < min || i === pts.length - 1) && start !== null) {
+      runs.push([start, p.distance]);
+      start = null;
+    }
+  });
+  return runs;
+};

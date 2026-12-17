@@ -1,15 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import mapboxgl, { GeolocateControl, NavigationControl, ScaleControl } from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
-import { Box, useMediaQuery } from "@mui/material";
-import TopBar from "./TopBar";
-import LayerPanel from "./LayerPanel";
-import TrailPanel from "./TrailPanel";
-import MapLegend from "./MapLegend";
+import TrailSign from "./TrailSign";
+import LineNotice from "./LineNotice";
+import MapKey from "./MapKey";
 import { useMapLayers } from "../hooks/useMapLayers";
 import { sampleProfile } from "../utils/elevation";
 import { calculateDistance } from "../utils/mapUtils";
-import { SnowEffect } from "../utils/snowEffect";
 import {
   BASEMAP_STYLES,
   MANSFIELD_CENTER,
@@ -21,7 +18,7 @@ import {
   type TrailSummary,
   type Units,
 } from "../types/map";
-import { glassPanel, ui } from "../theme";
+import { th } from "../theme";
 
 type LineFeature = GeoJSON.Feature<GeoJSON.LineString, Record<string, string>>;
 
@@ -32,8 +29,16 @@ const DEFAULT_LAYERS: LayerVisibility = {
   cliffs: true,
   snowIndex: true,
   terrain3d: true,
-  snowfall: false,
 };
+
+const EXAGGERATION = 1.2;
+const PHONE = "(max-width: 640px)";
+const subscribePhone = (cb: () => void) => {
+  const mq = window.matchMedia(PHONE);
+  mq.addEventListener("change", cb);
+  return () => mq.removeEventListener("change", cb);
+};
+const usePhone = () => useSyncExternalStore(subscribePhone, () => window.matchMedia(PHONE).matches);
 
 const FOG: Record<BasemapStyle, mapboxgl.FogSpecification> = {
   dark: { color: "#0e1218", "high-color": "#1c2635", "horizon-blend": 0.06, "space-color": "#06080b", "star-intensity": 0.2 },
@@ -54,23 +59,21 @@ const Map = ({ token }: MapProps) => {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<mapboxgl.Map | null>(null);
   const hoverMarker = useRef<mapboxgl.Marker | null>(null);
-  const snow = useRef<SnowEffect | null>(null);
   const scale = useRef<ScaleControl | null>(null);
   const features = useRef<Record<string, LineFeature>>({});
   const selectToken = useRef(0);
 
-  const isMobile = useMediaQuery("(max-width: 640px)");
-  const [style, setStyle] = useState<BasemapStyle>(() => stored("mm.style", "dark"));
-  const [layers, setLayers] = useState<LayerVisibility>(() => ({ ...DEFAULT_LAYERS, ...stored("mm.layers", {}), snowfall: false }));
-  const [exaggeration, setExaggeration] = useState(1.2);
+  const isMobile = usePhone();
+  const [style, setStyle] = useState<BasemapStyle>(() => stored("mm.style", "outdoors"));
+  const [layers, setLayers] = useState<LayerVisibility>(() => ({ ...DEFAULT_LAYERS, ...stored("mm.layers", {}) }));
   const [units, setUnits] = useState<Units>(() => stored("mm.units", "imperial"));
-  const [layersOpen, setLayersOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [trail, setTrail] = useState<Trail | null>(null);
   const [summaries, setSummaries] = useState<TrailSummary[]>([]);
 
   // refs mirror state for map event handlers registered once
-  const live = useRef({ style, layers, exaggeration, isMobile });
-  live.current = { style, layers, exaggeration, isMobile };
+  const live = useRef({ style, layers, isMobile });
+  live.current = { style, layers, isMobile };
 
   useEffect(() => localStorage.setItem("mm.style", JSON.stringify(style)), [style]);
   useEffect(() => localStorage.setItem("mm.layers", JSON.stringify(layers)), [layers]);
@@ -80,8 +83,8 @@ const Map = ({ token }: MapProps) => {
   const framePadding = useCallback(
     () =>
       live.current.isMobile
-        ? { top: 150, bottom: Math.round(window.innerHeight * 0.5), left: 40, right: 40 }
-        : { top: 80, bottom: 80, left: 400, right: 440 },
+        ? { top: 170, bottom: Math.round(window.innerHeight * 0.55), left: 40, right: 40 }
+        : { top: 70, bottom: 70, left: 420, right: 260 },
     []
   );
 
@@ -110,7 +113,7 @@ const Map = ({ token }: MapProps) => {
         id,
         name: (p.title || "Unnamed line").trim(),
         description: (p.description || "").trim(),
-        color: p.stroke || ui.accent,
+        color: p.stroke || th.yellow,
         coordinates: coords,
         elevationData: null,
       });
@@ -128,19 +131,19 @@ const Map = ({ token }: MapProps) => {
   const setSelectedRef = useRef(setSelected);
   setSelectedRef.current = setSelected;
 
-  const applyTerrain = useCallback((on: boolean, exag: number) => {
+  const applyTerrain = useCallback((on: boolean) => {
     const m = map.current;
     if (!m) return;
     // also clears any terrain the basemap style brings with it
-    m.setTerrain(on && m.getSource("mapbox-dem") ? { source: "mapbox-dem", exaggeration: exag } : null);
+    m.setTerrain(on && m.getSource("mapbox-dem") ? { source: "mapbox-dem", exaggeration: EXAGGERATION } : null);
   }, []);
 
   const onStyleLoaded = useCallback(() => {
     const m = map.current;
     if (!m) return;
-    const { style: s, layers: v, exaggeration: e } = live.current;
+    const { style: s, layers: v } = live.current;
     setupMapLayers(s, v);
-    applyTerrain(v.terrain3d, e);
+    applyTerrain(v.terrain3d);
     m.setFog(FOG[s]);
   }, [setupMapLayers, applyTerrain]);
 
@@ -157,7 +160,7 @@ const Map = ({ token }: MapProps) => {
           byId[p.id] = f as LineFeature;
           const c = (f.geometry as GeoJSON.LineString).coordinates as Array<[number, number]>;
           const lengthKm = c.reduce((s, pt, i) => (i ? s + calculateDistance(c[i - 1], pt) : 0), 0);
-          list.push({ id: p.id, name: (p.title || "Unnamed line").trim(), color: p.stroke || ui.accent, lengthKm });
+          list.push({ id: p.id, name: (p.title || "Unnamed line").trim(), color: p.stroke || th.yellow, lengthKm });
         }
         // several lines share a name (e.g. three "Bypass Chutes")
         const counts: Record<string, number> = {};
@@ -178,26 +181,22 @@ const Map = ({ token }: MapProps) => {
       style: BASEMAP_STYLES[live.current.style],
       center: MANSFIELD_CENTER,
       zoom: 13,
-      pitch: 60,
+      pitch: live.current.layers.terrain3d ? 60 : 0,
       bearing: -15,
       attributionControl: false,
     });
     map.current = m;
-    m.addControl(new mapboxgl.AttributionControl({ compact: true }), "bottom-right");
-    m.addControl(new NavigationControl({ visualizePitch: true }), "bottom-right");
+    m.addControl(new NavigationControl({ visualizePitch: true }), "top-right");
     m.addControl(
       new GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true, showUserHeading: true }),
-      "bottom-right"
+      "top-right"
     );
     scale.current = new ScaleControl({ maxWidth: 110, unit: stored<Units>("mm.units", "imperial") });
-    m.addControl(scale.current, "bottom-left");
+    m.addControl(scale.current, "bottom-right");
+    m.addControl(new mapboxgl.AttributionControl({ compact: true }), "bottom-right");
 
     m.on("style.load", onStyleLoaded);
-    m.on("load", () => {
-      snow.current = new SnowEffect(m);
-    });
     return () => {
-      snow.current?.stop();
       m.remove();
       map.current = null;
     };
@@ -229,19 +228,11 @@ const Map = ({ token }: MapProps) => {
     const m = map.current;
     if (!m) return;
     if (key === "terrain3d") {
-      applyTerrain(value, exaggeration);
+      applyTerrain(value);
       m.easeTo({ pitch: value ? 60 : 0, duration: 900 });
-    } else if (key === "snowfall") {
-      if (value) snow.current?.start(150);
-      else snow.current?.stop();
     } else {
       applyVisibility(next);
     }
-  };
-
-  const handleExaggeration = (v: number) => {
-    setExaggeration(v);
-    if (layers.terrain3d) applyTerrain(true, v);
   };
 
   const handleProfileHover = useCallback((c: [number, number] | null) => {
@@ -262,117 +253,42 @@ const Map = ({ token }: MapProps) => {
 
   const closeTrail = useCallback(() => select(null), [select]);
   const zoomToTrail = useCallback(() => trail && zoomTo(trail.coordinates), [trail, zoomTo]);
-  const showLegend = !layersOpen && (layers.cliffs || layers.snowIndex) && !(isMobile && trail);
+  const hasKey = layers.trails || layers.cliffs || layers.snowIndex;
+  const showKey = hasKey && (!isMobile || (!trail && !optionsOpen));
 
-  const layerPanel = useMemo(
-    () => (
-      <LayerPanel
-        token={token}
-        style={style}
-        onStyleChange={handleStyleChange}
-        layers={layers}
-        onLayerChange={handleLayerChange}
-        exaggeration={exaggeration}
-        onExaggerationChange={handleExaggeration}
-        units={units}
-        onUnitsChange={setUnits}
-        bare={isMobile}
-      />
-    ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [token, style, layers, exaggeration, units, isMobile]
+  const notice = trail && (
+    <LineNotice trail={trail} units={units} onClose={closeTrail} onZoomTo={zoomToTrail} onHover={handleProfileHover} />
   );
 
   return (
-    <Box sx={{ position: "relative", width: "100%", height: "100%", background: "#0b0e12" }}>
-      <Box ref={container} sx={{ position: "absolute", inset: 0 }} />
+    <div className={isMobile ? "app phone" : "app"}>
+      <div ref={container} className="map" />
 
-      {/* left column: brand, search, layers */}
-      <Box
-        sx={{
-          position: "absolute",
-          top: isMobile ? 10 : 16,
-          left: isMobile ? 10 : 16,
-          right: isMobile ? 10 : "auto",
-          width: isMobile ? "auto" : 352,
-          bottom: isMobile ? "auto" : 16,
-          display: "flex",
-          flexDirection: "column",
-          gap: 1.25,
-          pointerEvents: "none",
-          zIndex: 3,
-          "& > *": { pointerEvents: "auto" },
-        }}
-      >
-        <TopBar
+      <div className="col">
+        <TrailSign
+          token={token}
           trails={summaries}
           units={units}
+          onUnitsChange={setUnits}
           onPick={(id) => {
             select(id, true);
-            if (isMobile) setLayersOpen(false);
+            setOptionsOpen(false);
           }}
-          layersOpen={layersOpen}
-          onToggleLayers={() => setLayersOpen((o) => !o)}
+          style={style}
+          onStyleChange={handleStyleChange}
+          layers={layers}
+          onLayerChange={handleLayerChange}
+          compact={isMobile}
+          optionsOpen={optionsOpen}
+          onToggleOptions={() => setOptionsOpen((o) => !o)}
         />
-        {layersOpen && !isMobile && <Box sx={{ minHeight: 0, flex: "0 1 auto", display: "flex", flexDirection: "column" }}>{layerPanel}</Box>}
-      </Box>
+        {!isMobile && notice}
+      </div>
 
-      {/* line details: floating card on desktop, bottom sheet on mobile */}
-      {trail && !(isMobile && layersOpen) && (
-        <Box
-          sx={
-            isMobile
-              ? {
-                  ...glassPanel,
-                  position: "absolute",
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  maxHeight: "58%",
-                  borderRadius: "18px 18px 0 0",
-                  display: "flex",
-                  flexDirection: "column",
-                  zIndex: 4,
-                }
-              : { position: "absolute", top: 16, right: 16, width: 392, maxHeight: "calc(100% - 200px)", display: "flex", flexDirection: "column", zIndex: 3 }
-          }
-        >
-          {isMobile && <Box sx={{ width: 36, height: 4, borderRadius: 2, background: ui.lineStrong, mx: "auto", mt: 1 }} />}
-          <TrailPanel
-            trail={trail}
-            units={units}
-            onClose={closeTrail}
-            onHover={handleProfileHover}
-            onZoomTo={zoomToTrail}
-            bare={isMobile}
-          />
-        </Box>
-      )}
+      {isMobile && notice && !optionsOpen && <div className="sheet">{notice}</div>}
 
-      {/* mobile layers sheet */}
-      {isMobile && layersOpen && (
-        <Box
-          sx={{
-            ...glassPanel,
-            background: "rgba(13,16,21,0.92)",
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            maxHeight: "68%",
-            borderRadius: "18px 18px 0 0",
-            display: "flex",
-            flexDirection: "column",
-            zIndex: 4,
-          }}
-        >
-          <Box sx={{ width: 36, height: 4, borderRadius: 2, background: ui.lineStrong, mx: "auto", mt: 1, flexShrink: 0 }} />
-          <Box sx={{ overflowY: "auto" }}>{layerPanel}</Box>
-        </Box>
-      )}
-
-      {showLegend && <MapLegend cliffs={layers.cliffs} snow={layers.snowIndex} mobile={isMobile} />}
-    </Box>
+      {showKey && <MapKey layers={layers} style={style} />}
+    </div>
   );
 };
 

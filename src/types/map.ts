@@ -44,7 +44,6 @@ export interface LayerVisibility {
   cliffs: boolean;
   snowIndex: boolean;
   terrain3d: boolean;
-  snowfall: boolean;
 }
 
 export const MANSFIELD_CENTER: [number, number] = [-72.8146, 44.5438];
