@@ -1,398 +1,321 @@
-import react from 'react';
-import { useCallback } from 'react';
-import mapboxgl from 'mapbox-gl';
-import { calculateElevationData } from '../utils/mapUtils';
-import type { Trail, BasemapStyle } from '../types/map';
+import { useCallback, useRef } from "react";
+import mapboxgl from "mapbox-gl";
+import {
+  DEM_BOUNDS,
+  DEM_TILESET,
+  TRAILS_URL,
+  type BasemapStyle,
+  type LayerVisibility,
+} from "../types/map";
+import { ui } from "../theme";
+
+const TRAILS = "backCountry";
+
+/** Bottom to top. */
+const LAYER_ORDER = [
+  "hillshade",
+  "snow-probability-layer",
+  "cliff-areas-layer",
+  "contours",
+  "trails-casing",
+  "trails-line",
+  "trails-selected-glow",
+  "trails-selected",
+  "trails-label",
+];
+
+/** Which map layers each UI toggle controls. */
+const TOGGLE_LAYERS: Partial<Record<keyof LayerVisibility, string[]>> = {
+  trails: ["trails-casing", "trails-line", "trails-selected-glow", "trails-selected", "trails-label"],
+  hillshade: ["hillshade"],
+  contours: ["contours"],
+  cliffs: ["cliff-areas-layer"],
+  snowIndex: ["snow-probability-layer"],
+};
+
+const isLight = (style: BasemapStyle) => style === "outdoors";
+
+const lineColors = (style: BasemapStyle) =>
+  isLight(style)
+    ? { line: "#111827", hover: "#000000", casing: "rgba(255,255,255,0.85)", contour: "#1f2937", label: "#111827", halo: "rgba(255,255,255,0.9)" }
+    : { line: "#F5F7FA", hover: "#FFFFFF", casing: "rgba(8,10,14,0.75)", contour: "#FFFFFF", label: "#F5F7FA", halo: "rgba(8,10,14,0.85)" };
+
+export interface MapLayerCallbacks {
+  /** a line on the map was clicked (null = empty map clicked) */
+  onSelect: (feature: mapboxgl.GeoJSONFeature | null) => void;
+}
 
 export const useMapLayers = (
   map: React.MutableRefObject<mapboxgl.Map | null>,
   token: string,
-  onTrailClick: (trail: Trail) => void,
-  setSelectedFeatureId: (id: string | null) => void,
-  currentStyle: BasemapStyle
+  callbacks: MapLayerCallbacks
 ) => {
-  // Helper function to maintain layer order (bottom to top: Terrain, Snow Probability, Cliff Areas, Contours, Trails Border, Trails)
-  const maintainLayerOrder = useCallback(() => {
-    if (!map.current) return;
-    
-    const layerOrder = [
-      "terrain-raster-layer",
-      "snow-probability-layer",
-      "cliff-areas-layer",
-      "contours",
-      "trails-line-border",
-      "trails-line"
-    ];
+  const selectedId = useRef<string | null>(null);
+  const hoveredId = useRef<string | number | null>(null);
+  const cb = useRef(callbacks);
+  cb.current = callbacks;
+  const tooltip = useRef<mapboxgl.Popup | null>(null);
+  const handlersBound = useRef(false);
 
-    // Move each layer to maintain order (only if layer exists)
-    for (let i = 0; i < layerOrder.length - 1; i++) {
-      const currentLayer = layerOrder[i];
-      const nextLayer = layerOrder[i + 1];
-      
-      if (map.current.getLayer(currentLayer) && map.current.getLayer(nextLayer)) {
-        try {
-          map.current.moveLayer(currentLayer, nextLayer);
-        } catch (e) {
-          // Layer might not exist yet, ignore
-        }
-      }
-    }
+  const maintainLayerOrder = useCallback(() => {
+    const m = map.current;
+    if (!m) return;
+    for (const id of LAYER_ORDER) if (m.getLayer(id)) m.moveLayer(id);
   }, [map]);
 
-  const setupMapLayers = useCallback(() => {
-    if (!map.current) return;
+  const applySelection = useCallback(() => {
+    const m = map.current;
+    if (!m) return;
+    const filter: mapboxgl.FilterSpecification = ["==", ["get", "id"], selectedId.current ?? "__none__"];
+    for (const id of ["trails-selected", "trails-selected-glow"]) if (m.getLayer(id)) m.setFilter(id, filter);
+  }, [map]);
 
-    // Only set up layers if the style is fully loaded
-    const setupSources = () => {
-      if (!map.current?.getSource("mapbox-dem")) {
-        map.current?.addSource("mapbox-dem", {
-          type: "raster-dem",
-          url: "mapbox://mapbox.mapbox-terrain-dem-v1",
-          tileSize: 512,
-          maxzoom: 14,
-        });
+  const setSelected = useCallback(
+    (id: string | null) => {
+      selectedId.current = id;
+      applySelection();
+    },
+    [applySelection]
+  );
+
+  const applyVisibility = useCallback(
+    (v: LayerVisibility) => {
+      const m = map.current;
+      if (!m) return;
+      for (const [key, ids] of Object.entries(TOGGLE_LAYERS)) {
+        for (const id of ids!) {
+          if (m.getLayer(id)) m.setLayoutProperty(id, "visibility", v[key as keyof LayerVisibility] ? "visible" : "none");
+        }
       }
+    },
+    [map]
+  );
 
-      if (!map.current?.getSource("backCountry")) {
-        map.current?.addSource("backCountry", {
-          type: "geojson",
-          data: "https://gist.githubusercontent.com/liampaus/db98df1f74962a1030ab5d858048c504/raw/7da27f7ae6bfe74f5b481fddc9fd43ab8a498f84/mansfieldTrails.geojson",
-        });
-      }
+  const addSources = (m: mapboxgl.Map) => {
+    if (!m.getSource("mapbox-dem")) {
+      m.addSource("mapbox-dem", {
+        type: "raster-dem",
+        // Request lossless .pngraw tiles directly: a mapbox:// url makes GL JS
+        // fetch lossy .webp, which corrupts the encoded elevations.
+        tiles: [`https://api.mapbox.com/v4/${DEM_TILESET}/{z}/{x}/{y}@2x.pngraw?access_token=${token}`],
+        encoding: "mapbox",
+        // 512px tiles declared as 256 -> GL JS loads one zoom deeper = 2x terrain detail
+        tileSize: 256,
+        minzoom: 8,
+        maxzoom: 16,
+        bounds: DEM_BOUNDS,
+        attribution: "Lidar © VCGI, USGS 3DEP",
+      });
+    }
+    if (!m.getSource(TRAILS)) {
+      m.addSource(TRAILS, { type: "geojson", data: TRAILS_URL, promoteId: "id" });
+    }
+    if (!m.getSource("contours")) {
+      m.addSource("contours", { type: "vector", url: "mapbox://mapbox.mapbox-terrain-v2" });
+    }
+    // Overlays built from the lidar DEM: 512px PNGs with transparency, fetched as
+    // lossless @2x PNG and declared 256 so they stay sharp on high-DPI screens.
+    if (!m.getSource("cliff-areas-raster")) {
+      m.addSource("cliff-areas-raster", {
+        type: "raster",
+        tiles: [`https://api.mapbox.com/v4/driftwise.zu5ba6/{z}/{x}/{y}@2x.png?access_token=${token}`],
+        tileSize: 256,
+        minzoom: 11,
+        maxzoom: 16,
+        bounds: [-72.87544, 44.48332, -72.73396, 44.59079],
+      });
+    }
+    if (!m.getSource("snow-probability-raster")) {
+      m.addSource("snow-probability-raster", {
+        type: "raster",
+        tiles: [`https://api.mapbox.com/v4/driftwise.d0tfbn/{z}/{x}/{y}@2x.png?access_token=${token}`],
+        tileSize: 256,
+        minzoom: 9,
+        maxzoom: 14,
+        bounds: [-72.96293, 44.41915, -72.64283, 44.65589],
+      });
+    }
+  };
 
-      if (!map.current?.getSource("contours")) {
-        map.current?.addSource("contours", {
-          type: "vector",
-          url: "mapbox://mapbox.mapbox-terrain-v2",
-        });
-      }
-
-
-
-      if (!map.current?.getSource("cliff-areas-raster")) {
-        map.current?.addSource("cliff-areas-raster", {
-          type: "raster",
-          url: "mapbox://onwaterllc.cw2k0ya8",
-          tileSize: 256,
-        });
-      }
-
-      if (!map.current?.getSource("snow-probability-raster")) {
-        map.current?.addSource("snow-probability-raster", {
-          type: "raster",
-          url: "mapbox://onwaterllc.3ky3i0pc",
-          tileSize: 256,
-        });
-      }
-
-      if (!map.current?.getSource("terrain-raster")) {
-        map.current?.addSource("terrain-raster", {
-          type: "raster",
-          url: "mapbox://onwaterllc.3jn1vsji",
-          tileSize: 256,
-        });
-      }
+  const addLayers = (m: mapboxgl.Map, style: BasemapStyle, v: LayerVisibility) => {
+    const c = lineColors(style);
+    const vis = (on: boolean) => (on ? "visible" : "none") as "visible" | "none";
+    const add = (layer: mapboxgl.LayerSpecification) => {
+      if (!m.getLayer(layer.id)) m.addLayer(layer);
     };
 
-    const setupLayers = () => {
-      if (!map.current?.getLayer("hillshade")) {
-        map.current?.addLayer({
-          id: "hillshade",
-          source: "mapbox-dem",
-          type: "hillshade",
-          layout: { visibility: "none" },
-          paint: {
-            "hillshade-exaggeration": 1.5,
-            "hillshade-illumination-direction": 315,
-            "hillshade-shadow-color": "#000000",
-            "hillshade-highlight-color": "#ffffff",
-            "hillshade-accent-color": "#000000",
-          },
-        });
-      }
+    add({
+      id: "hillshade",
+      type: "hillshade",
+      source: "mapbox-dem",
+      layout: { visibility: vis(v.hillshade) },
+      paint: {
+        "hillshade-exaggeration": isLight(style) ? 0.55 : 0.8,
+        "hillshade-illumination-direction": 315,
+        "hillshade-shadow-color": isLight(style) ? "#3b4a5c" : "#000000",
+        "hillshade-highlight-color": "#ffffff",
+        "hillshade-accent-color": isLight(style) ? "#3b4a5c" : "#000000",
+      },
+    });
+    add({
+      id: "snow-probability-layer",
+      type: "raster",
+      source: "snow-probability-raster",
+      layout: { visibility: vis(v.snowIndex) },
+      paint: { "raster-opacity": 0.6, "raster-fade-duration": 150 },
+    });
+    add({
+      id: "cliff-areas-layer",
+      type: "raster",
+      source: "cliff-areas-raster",
+      layout: { visibility: vis(v.cliffs) },
+      paint: { "raster-opacity": 0.85, "raster-fade-duration": 150 },
+    });
+    add({
+      id: "contours",
+      type: "line",
+      source: "contours",
+      "source-layer": "contour",
+      layout: { visibility: vis(v.contours), "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": c.contour,
+        "line-width": ["match", ["get", "index"], [5, 10], 1.1, 0.5],
+        "line-opacity": ["match", ["get", "index"], [5, 10], 0.45, 0.25],
+      },
+    });
+    const zw = (a: number, b: number): mapboxgl.ExpressionSpecification => [
+      "interpolate", ["linear"], ["zoom"], 11, a, 16, b,
+    ];
+    add({
+      id: "trails-casing",
+      type: "line",
+      source: TRAILS,
+      layout: { visibility: vis(v.trails), "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": c.casing, "line-width": zw(3.5, 8) },
+    });
+    add({
+      id: "trails-line",
+      type: "line",
+      source: TRAILS,
+      layout: { visibility: vis(v.trails), "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": ["case", ["boolean", ["feature-state", "hover"], false], ui.accent, c.line],
+        // zoom must be the outermost expression; hover switches the width at each stop
+        "line-width": [
+          "interpolate", ["linear"], ["zoom"],
+          11, ["case", ["boolean", ["feature-state", "hover"], false], 2.5, 1.4],
+          16, ["case", ["boolean", ["feature-state", "hover"], false], 5.5, 3.5],
+        ],
+      },
+    });
+    add({
+      id: "trails-selected-glow",
+      type: "line",
+      source: TRAILS,
+      filter: ["==", ["get", "id"], "__none__"],
+      layout: { visibility: vis(v.trails), "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": ui.accent, "line-width": zw(10, 22), "line-blur": zw(6, 12), "line-opacity": 0.55 },
+    });
+    add({
+      id: "trails-selected",
+      type: "line",
+      source: TRAILS,
+      filter: ["==", ["get", "id"], "__none__"],
+      layout: { visibility: vis(v.trails), "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": ui.accent, "line-width": zw(3, 6) },
+    });
+    add({
+      id: "trails-label",
+      type: "symbol",
+      source: TRAILS,
+      minzoom: 14.5,
+      layout: {
+        visibility: vis(v.trails),
+        "symbol-placement": "line",
+        "text-field": ["get", "title"],
+        "text-font": ["DIN Pro Medium", "Arial Unicode MS Regular"],
+        "text-size": 12,
+        "text-letter-spacing": 0.04,
+        "text-max-angle": 30,
+        "symbol-spacing": 400,
+      },
+      paint: { "text-color": c.label, "text-halo-color": c.halo, "text-halo-width": 1.6 },
+    });
+  };
 
-      if (!map.current?.getLayer("terrain-dem")) {
-        map.current?.addLayer({
-          id: "terrain-dem",
-          source: "mapbox-dem",
-          type: "hillshade",
-          layout: { visibility: "none" },
-          paint: {
-            "hillshade-exaggeration": 0.5,
-          },
-        });
-      }
+  const bindHandlers = (m: mapboxgl.Map) => {
+    if (handlersBound.current) return;
+    handlersBound.current = true;
+    tooltip.current = new mapboxgl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 12,
+      className: "line-tooltip",
+      maxWidth: "260px",
+    });
 
-      // Add layers in reverse order (bottom to top) to ensure correct stacking
-      // 5. Terrain (bottommost)
-      if (!map.current?.getLayer("terrain-raster-layer")) {
-        map.current?.addLayer({
-          id: "terrain-raster-layer",
-          type: "raster",
-          source: "terrain-raster",
-          layout: {
-            visibility: "none",
-          },
-          paint: {
-            "raster-opacity": 1.0,
-          },
-        });
+    const clearHover = () => {
+      if (hoveredId.current !== null && m.getSource(TRAILS)) {
+        m.setFeatureState({ source: TRAILS, id: hoveredId.current }, { hover: false });
       }
-
-      // 4. Snow Probability
-      if (!map.current?.getLayer("snow-probability-layer")) {
-        map.current?.addLayer({
-          id: "snow-probability-layer",
-          type: "raster",
-          source: "snow-probability-raster",
-          layout: {
-            visibility: "none",
-          },
-          paint: {
-            "raster-opacity": .6,
-          },
-        });
-      }
-
-      // 3. Cliff Areas
-      if (!map.current?.getLayer("cliff-areas-layer")) {
-        map.current?.addLayer({
-          id: "cliff-areas-layer",
-          type: "raster",
-          source: "cliff-areas-raster",
-          layout: {
-            visibility: "none",
-          },
-          paint: {
-            "raster-opacity": .5,
-          },
-        });
-      }
-
-      // 2. Contours
-      if (!map.current?.getLayer("contours")) {
-        // Use white contours for dark/satellite basemaps, black for outdoors
-        const contourColor = currentStyle === "outdoors" ? "#000" : "#FFF";
-        
-        map.current?.addLayer({
-          id: "contours",
-          type: "line",
-          source: "contours",
-          "source-layer": "contour",
-          layout: {
-            visibility: "none",
-            "line-join": "round",
-            "line-cap": "round",
-          },
-          paint: {
-            "line-color": contourColor,
-            "line-width": [
-              "match",
-              ["get", "index"],
-              [0, 5],
-              1,
-              0.5
-            ],
-            "line-opacity": 0.5
-          },
-        });
-      } else {
-        // Update contour color if layer already exists
-        const contourColor = currentStyle === "outdoors" ? "#000" : "#FFF";
-        map.current?.setPaintProperty("contours", "line-color", contourColor);
-      }
-
-      // 1. Trails Border (wider layer for colored border effect)
-      if (!map.current?.getLayer("trails-line-border")) {
-        map.current?.addLayer({
-          id: "trails-line-border",
-          type: "line",
-          source: "backCountry",
-          layout: {
-            "line-join": "round",
-            "line-cap": "round",
-            visibility: "visible",
-          },
-          paint: {
-            "line-color": [
-              "case",
-              ["==", ["get", "id"], ""],
-              "#FF9800",
-              "rgba(200, 200, 200, 0.6)"
-            ],
-            "line-width": [
-              "case",
-              ["==", ["get", "id"], ""],
-              8,
-              10
-            ],
-          },
-        });
-      }
-
-      // 1. Trails (topmost, thinner black line on top of border)
-      if (!map.current?.getLayer("trails-line")) {
-        map.current?.addLayer({
-          id: "trails-line",
-          type: "line",
-          source: "backCountry",
-          layout: {
-            "line-join": "round",
-            "line-cap": "round",
-            visibility: "visible",
-          },
-          paint: {
-            "line-color": [
-              "case",
-              ["==", ["get", "id"], ""],
-              "#FF9800",
-              "black"
-            ],
-            "line-width": [
-              "case",
-              ["==", ["get", "id"], ""],
-              6,
-              4
-            ],
-          },
-        });
-      }
-
-      // Ensure layers are in correct order
-      maintainLayerOrder();
+      hoveredId.current = null;
+      tooltip.current?.remove();
+      m.getCanvas().style.cursor = "";
     };
 
-    const handleDeselect = () => {
-      if (!map.current) return;
-      
-      setSelectedFeatureId(null);
-
-      // Reset to default colors (no trail selected)
-      const defaultColorExpression = 'black';
-      const defaultWidthExpression = 4;
-      const defaultBorderColorExpression = 'rgba(200, 200, 200, 0.6)';
-      const defaultBorderWidthExpression = 10;
-
-      // Ensure border layer stays visible
-      if (map.current.getLayer("trails-line-border")) {
-        map.current.setLayoutProperty("trails-line-border", "visibility", "visible");
-        map.current.setPaintProperty("trails-line-border", "line-color", defaultBorderColorExpression);
-        map.current.setPaintProperty("trails-line-border", "line-width", defaultBorderWidthExpression);
+    // Layer-scoped handlers keep working after setStyle(): they're keyed by layer id.
+    m.on("mousemove", "trails-casing", (e) => {
+      const f = e.features?.[0];
+      if (!f || f.id === undefined) return;
+      if (hoveredId.current !== f.id) {
+        clearHover();
+        hoveredId.current = f.id;
+        m.setFeatureState({ source: TRAILS, id: f.id }, { hover: true });
       }
-      map.current.setPaintProperty("trails-line", "line-color", defaultColorExpression);
-      map.current.setPaintProperty("trails-line", "line-width", defaultWidthExpression);
-    };
+      m.getCanvas().style.cursor = "pointer";
+      tooltip.current!.setLngLat(e.lngLat).setText(String(f.properties?.title ?? "Unnamed line").trim()).addTo(m);
+    });
+    m.on("mouseleave", "trails-casing", clearHover);
 
-    const handleClick = async (e: mapboxgl.MapMouseEvent & { features?: mapboxgl.MapboxGeoJSONFeature[] }) => {
-      if (!e.features?.length || !map.current) return;
-      
-      const feature = e.features[0];
-      const coordinates: Array<[number, number]> = feature.geometry.type === "LineString" 
-        ? feature.geometry.coordinates.map(coord => [coord[0], coord[1]] as [number, number])
+    m.on("click", (e) => {
+      const hits = m.getLayer("trails-casing")
+        ? m.queryRenderedFeatures(
+            [
+              [e.point.x - 6, e.point.y - 6],
+              [e.point.x + 6, e.point.y + 6],
+            ],
+            { layers: ["trails-casing"] }
+          )
         : [];
+      clearHover();
+      cb.current.onSelect(hits[0] ?? null);
+    });
+  };
 
-      const newFeatureId = feature.properties?.id;
-      setSelectedFeatureId(newFeatureId);
-
-      const colorExpression = [
-        'case',
-        ['==', ['get', 'id'], newFeatureId || ''],
-        '#FF9800',
-        'black'
-      ];
-
-      const widthExpression = [
-        'case',
-        ['==', ['get', 'id'], newFeatureId || ''],
-        6,
-        4
-      ];
-
-      const borderColorExpression = [
-        'case',
-        ['==', ['get', 'id'], newFeatureId || ''],
-        '#FF9800',
-        'rgba(200, 200, 200, 0.6)'
-      ];
-
-      const borderWidthExpression = [
-        'case',
-        ['==', ['get', 'id'], newFeatureId || ''],
-        8,
-        10
-      ];
-
-      // Ensure border layer stays visible
-      if (map.current.getLayer("trails-line-border")) {
-        map.current.setLayoutProperty("trails-line-border", "visibility", "visible");
-        map.current.setPaintProperty("trails-line-border", "line-color", borderColorExpression);
-        map.current.setPaintProperty("trails-line-border", "line-width", borderWidthExpression);
+  /** (Re)build sources and layers; call after every style load. */
+  const setupMapLayers = useCallback(
+    (style: BasemapStyle, v: LayerVisibility) => {
+      const m = map.current;
+      if (!m) return;
+      const run = () => {
+        addSources(m);
+        addLayers(m, style, v);
+        applySelection();
+        maintainLayerOrder();
+        bindHandlers(m);
+      };
+      // isStyleLoaded() stays false until every tile source has loaded, even inside a
+      // "style.load" handler, so it can't gate setup. Try now; wait only if the style
+      // itself isn't ready to accept sources yet.
+      try {
+        run();
+      } catch {
+        m.once("style.load", run);
       }
-      map.current.setPaintProperty("trails-line", "line-color", colorExpression);
-      map.current.setPaintProperty("trails-line", "line-width", widthExpression);
-      
-      const elevationData = await calculateElevationData(coordinates, token);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [map, token, applySelection, maintainLayerOrder]
+  );
 
-      onTrailClick({
-        name: feature.properties?.title || "Unknown Trail",
-        description: feature.properties?.description || "A trail on Mount Mansfield",
-        elevationData,
-      });
-    };
-
-    const handleMapClick = (e: mapboxgl.MapMouseEvent) => {
-      if (!map.current) return;
-      
-      // Check if the click hit any trail features
-      const features = map.current.queryRenderedFeatures(e.point, {
-        layers: ['trails-line', 'trails-line-border']
-      });
-      
-      // If no trail features were clicked, deselect
-      if (features.length === 0) {
-        handleDeselect();
-      }
-    };
-
-    // Only set up sources and layers if style is loaded
-    if (!map.current.isStyleLoaded()) {
-      map.current.once('style.load', () => {
-        setupSources();
-        setupLayers();
-      });
-      return;
-    }
-
-    setupSources();
-    setupLayers();
-
-    // Clean up old handlers and add new ones
-    if (map.current.getLayer("trails-line")) {
-      map.current.off("click", "trails-line");
-      map.current.off("click", "trails-line-border");
-      map.current.off("click", handleMapClick);
-      map.current.off("mouseenter", "trails-line");
-      map.current.off("mouseenter", "trails-line-border");
-      map.current.off("mouseleave", "trails-line");
-      map.current.off("mouseleave", "trails-line-border");
-
-      map.current.on("click", "trails-line", handleClick);
-      map.current.on("click", "trails-line-border", handleClick);
-      map.current.on("click", handleMapClick);
-      map.current.on("mouseenter", "trails-line", () => {
-        if (map.current) map.current.getCanvas().style.cursor = "pointer";
-      });
-      map.current.on("mouseenter", "trails-line-border", () => {
-        if (map.current) map.current.getCanvas().style.cursor = "pointer";
-      });
-      map.current.on("mouseleave", "trails-line", () => {
-        if (map.current) map.current.getCanvas().style.cursor = "";
-      });
-      map.current.on("mouseleave", "trails-line-border", () => {
-        if (map.current) map.current.getCanvas().style.cursor = "";
-      });
-    }
-  }, [map, token, onTrailClick, setSelectedFeatureId, currentStyle]);
-
-  return { setupMapLayers, maintainLayerOrder };
+  return { setupMapLayers, applyVisibility, setSelected, maintainLayerOrder };
 };

@@ -1,94 +1,81 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; }
 
 html, body, #root {
+  margin: 0;
   width: 100%;
   height: 100%;
   overflow: hidden;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: #0b0e12;
+  font-family: 'Barlow', system-ui, -apple-system, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Hide Mapbox logo and attribution */
-.mapboxgl-ctrl-logo {
-  display: none !important;
-}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.22); }
 
-.mapboxgl-ctrl-attrib {
-  display: none !important;
-}
+/* ---- Mapbox controls: dark glass to match the panels ---- */
+.mapboxgl-ctrl-bottom-right { right: 6px; bottom: 6px; }
+.mapboxgl-ctrl-bottom-left { left: 6px; bottom: 6px; }
 
-/* Custom scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.02);
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.15);
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.25);
-}
-
-/* Smooth transitions for MUI components */
-.MuiDrawer-paper {
-  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
-}
-
-/* Navigation controls styling */
 .mapboxgl-ctrl-group {
-  background: rgba(255, 255, 255, 0.95) !important;
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.2) !important;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.08) !important;
+  background: rgba(13, 16, 21, 0.78) !important;
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px !important;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45) !important;
   overflow: hidden;
 }
+.mapboxgl-ctrl-group button { width: 38px !important; height: 38px !important; }
+.mapboxgl-ctrl-group button + button { border-top: 1px solid rgba(255, 255, 255, 0.08) !important; }
+.mapboxgl-ctrl-group button:not(:disabled):hover { background-color: rgba(255, 255, 255, 0.07) !important; }
+.mapboxgl-ctrl-group button:focus-visible { box-shadow: inset 0 0 0 2px #FF7A3D !important; }
+/* the built-in icons are dark SVGs: invert them for the dark controls */
+.mapboxgl-ctrl-group .mapboxgl-ctrl-icon { filter: invert(1) brightness(1.6); opacity: 0.85; }
+.mapboxgl-ctrl-geolocate-active .mapboxgl-ctrl-icon,
+.mapboxgl-ctrl-geolocate-background .mapboxgl-ctrl-icon { filter: none; opacity: 1; }
 
-.mapboxgl-ctrl-group button {
-  width: 36px !important;
-  height: 36px !important;
-  border: none !important;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06) !important;
+.mapboxgl-ctrl-scale {
+  background: rgba(13, 16, 21, 0.6) !important;
+  color: #c9d0d9 !important;
+  border-color: rgba(255, 255, 255, 0.5) !important;
+  font: 500 11px 'Barlow', system-ui, sans-serif !important;
+  border-radius: 0 0 4px 4px;
+  padding: 0 6px !important;
 }
 
-.mapboxgl-ctrl-group button:last-child {
-  border-bottom: none !important;
+/* attribution + logo stay visible (required by Mapbox) but quiet */
+.mapboxgl-ctrl-attrib.mapboxgl-compact { background: rgba(13, 16, 21, 0.7) !important; }
+.mapboxgl-ctrl-attrib.mapboxgl-compact .mapboxgl-ctrl-attrib-button { filter: invert(1); }
+.mapboxgl-ctrl-attrib-inner, .mapboxgl-ctrl-attrib-inner a { color: #c9d0d9 !important; font: 11px 'Barlow', system-ui, sans-serif; }
+.mapboxgl-ctrl-logo { opacity: 0.7; }
+
+/* ---- hover tooltip on lines ---- */
+.line-tooltip .mapboxgl-popup-content {
+  background: rgba(13, 16, 21, 0.92);
+  color: #F2F4F7;
+  font: 600 13px 'Barlow', system-ui, sans-serif;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+}
+.line-tooltip .mapboxgl-popup-tip { display: none; }
+
+/* ---- profile hover marker ---- */
+.profile-marker {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #FF7A3D;
+  border: 2px solid #0d1015;
+  box-shadow: 0 0 0 4px rgba(255, 122, 61, 0.3), 0 0 16px rgba(255, 122, 61, 0.7);
 }
 
-.mapboxgl-ctrl-group button:hover {
-  background: rgba(16, 185, 129, 0.08) !important;
-}
-
-.mapboxgl-ctrl-geolocate {
-  border-radius: 12px !important;
-}
-
-/* Popup styling */
-.mapboxgl-popup-content {
-  background: rgba(255, 255, 255, 0.98) !important;
-  backdrop-filter: blur(20px);
-  border-radius: 12px !important;
-  padding: 12px 16px !important;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.15) !important;
-  border: 1px solid rgba(0, 0, 0, 0.04);
-  font-family: 'Inter', sans-serif;
-}
-
-.mapboxgl-popup-tip {
-  border-top-color: rgba(255, 255, 255, 0.98) !important;
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
 }

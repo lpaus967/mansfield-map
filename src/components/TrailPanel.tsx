@@ -1,221 +1,127 @@
-import React from "react";
-import { Box, IconButton, Typography, Drawer, Chip, useMediaQuery, useTheme } from "@mui/material";
-import CloseIcon from "@mui/icons-material/Close";
-import RouteIcon from "@mui/icons-material/Route";
-import TerrainIcon from "@mui/icons-material/Terrain";
-import TrendingUpIcon from "@mui/icons-material/TrendingUp";
-import SpeedIcon from "@mui/icons-material/Speed";
+import { useMemo } from "react";
+import { Box, ButtonBase, IconButton, Skeleton, Tooltip, Typography } from "@mui/material";
+import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
+import CenterFocusStrongOutlinedIcon from "@mui/icons-material/CenterFocusStrongOutlined";
 import ElevationProfile from "./ElevationProfile";
+import type { Trail, Units } from "../types/map";
+import { profileStats, pitchColor } from "../utils/elevation";
+import { fmtDistance, fmtElevation, splitUnit } from "../utils/format";
+import { eyebrow, glassPanel, ui } from "../theme";
 
 interface TrailPanelProps {
-  trail: {
-    name: string;
-    description: string;
-    elevationData: Array<{ elevation: number; distance: number; coordinates: [number, number] }>;
-  };
+  trail: Trail;
+  units: Units;
   onClose: () => void;
   onHover: (coordinates: [number, number] | null) => void;
+  onZoomTo: () => void;
+  /** render without the floating frame (mobile bottom sheet) */
+  bare?: boolean;
 }
 
-const TrailPanel = ({ trail, onClose, onHover }: TrailPanelProps) => {
-  const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
-  
-  const totalDistance = trail.elevationData[trail.elevationData.length - 1]?.distance || 0;
+const Stat = ({ label, text, color }: { label: string; text: string | null; color?: string }) => {
+  const parts = text ? splitUnit(text) : null;
+  return (
+    <Box sx={{ minWidth: 0 }}>
+      <Typography sx={{ ...eyebrow, fontSize: "0.66rem", mb: 0.35 }}>{label}</Typography>
+      {parts ? (
+        <Typography sx={{ fontFamily: ui.display, fontWeight: 600, fontSize: "1.55rem", lineHeight: 1, color: color ?? ui.text, fontVariantNumeric: "tabular-nums" }}>
+          {parts.value}
+          <Box component="span" sx={{ fontSize: "0.85rem", fontWeight: 500, color: ui.textDim, ml: 0.3 }}>
+            {parts.unit}
+          </Box>
+        </Typography>
+      ) : (
+        <Skeleton variant="text" width={56} sx={{ fontSize: "1.55rem", bgcolor: "rgba(255,255,255,0.08)" }} />
+      )}
+    </Box>
+  );
+};
 
-  const slopes = trail.elevationData.map((point, index) => {
-    if (index === 0) return 0;
-    const elevationChange = point.elevation - trail.elevationData[index - 1].elevation;
-    const horizontalDistance = (point.distance - trail.elevationData[index - 1].distance) * 1000;
-    const slopeAngle = Math.atan2(Math.abs(elevationChange), horizontalDistance) * (180 / Math.PI);
-    return elevationChange < 0 ? -slopeAngle : slopeAngle;
-  });
-
-  const positiveSlopes = slopes.filter(slope => slope > 0);
-  const negativeSlopes = slopes.filter(slope => slope < 0);
-  const isPredominantlyUphill = positiveSlopes.length >= negativeSlopes.length;
-  const relevantSlopes = isPredominantlyUphill ? positiveSlopes : negativeSlopes;
-  const averageSlope = relevantSlopes.length > 0
-    ? relevantSlopes.reduce((sum, slope) => sum + slope, 0) / relevantSlopes.length
-    : 0;
-  const maxSlope = relevantSlopes.length > 0
-    ? isPredominantlyUphill ? Math.max(...relevantSlopes) : Math.min(...negativeSlopes)
-    : 0;
-
-  const elevations = trail.elevationData.map(d => d.elevation);
-  const minElevation = Math.min(...elevations);
-  const maxElevation = Math.max(...elevations);
-  const elevationGain = maxElevation - minElevation;
-
-  const stats = [
-    { label: "Distance", value: `${totalDistance.toFixed(1)} km`, icon: <RouteIcon />, color: "#10b981" },
-    { label: "Elevation Gain", value: `${elevationGain.toFixed(0)} m`, icon: <TerrainIcon />, color: "#f59e0b" },
-    { label: "Avg Slope", value: `${averageSlope.toFixed(1)}°`, icon: <TrendingUpIcon />, color: "#3b82f6" },
-    { label: "Max Slope", value: `${Math.abs(maxSlope).toFixed(1)}°`, icon: <SpeedIcon />, color: "#ef4444" },
-  ];
+const TrailPanel = ({ trail, units, onClose, onHover, onZoomTo, bare }: TrailPanelProps) => {
+  const stats = useMemo(
+    () => (trail.elevationData && trail.elevationData.length > 1 ? profileStats(trail.elevationData) : null),
+    [trail.elevationData]
+  );
 
   return (
-    <Drawer
-      anchor="right"
-      open={true}
-      onClose={onClose}
-      PaperProps={{
-        sx: {
-          width: isMobile ? "100%" : 400,
-          maxWidth: "100%",
-          background: "rgba(255, 255, 255, 0.98)",
-          backdropFilter: "blur(20px)",
-          borderLeft: "1px solid rgba(0, 0, 0, 0.06)",
-          boxShadow: "-4px 0 32px rgba(0, 0, 0, 0.1)",
-        },
-      }}
+    <Box
+      component="section"
+      aria-label={`Ski line: ${trail.name}`}
+      sx={{ ...(bare ? {} : glassPanel), display: "flex", flexDirection: "column", minHeight: 0, flex: "0 1 auto", width: "100%", overflow: "hidden" }}
     >
-      {/* Header */}
-      <Box
-        sx={{
-          background: "linear-gradient(135deg, #10b981 0%, #059669 100%)",
-          p: 3,
-          pb: 4,
-        }}
-      >
-        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", mb: 2 }}>
-          <Chip
-            icon={<RouteIcon sx={{ fontSize: 14, color: "white !important" }} />}
-            label="Trail"
-            size="small"
-            sx={{
-              background: "rgba(255, 255, 255, 0.2)",
-              color: "white",
-              fontWeight: 600,
-              fontSize: "0.7rem",
-              backdropFilter: "blur(10px)",
-              border: "1px solid rgba(255, 255, 255, 0.1)",
-              "& .MuiChip-icon": { color: "white" },
-            }}
-          />
-          <IconButton
-            onClick={onClose}
-            size="small"
-            sx={{
-              color: "white",
-              background: "rgba(255, 255, 255, 0.15)",
-              backdropFilter: "blur(10px)",
-              "&:hover": {
-                background: "rgba(255, 255, 255, 0.25)",
-                transform: "rotate(90deg)",
-              },
-              transition: "all 0.3s ease",
-            }}
-          >
-            <CloseIcon sx={{ fontSize: 18 }} />
-          </IconButton>
+      {/* header */}
+      <Box sx={{ px: 2.25, pt: 2, pb: 1.75, borderBottom: `1px solid ${ui.line}` }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Box sx={{ width: 8, height: 8, borderRadius: "50%", background: ui.accent, boxShadow: `0 0 10px ${ui.accent}` }} />
+          <Typography sx={{ ...eyebrow, flex: 1 }}>Ski line</Typography>
+          <Tooltip title="Zoom to line">
+            <IconButton size="small" aria-label="Zoom to line" onClick={onZoomTo} sx={{ color: ui.textDim, "&:hover": { color: ui.text } }}>
+              <CenterFocusStrongOutlinedIcon sx={{ fontSize: 18 }} />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title="Close (Esc)">
+            <IconButton size="small" aria-label="Close" onClick={onClose} sx={{ color: ui.textDim, "&:hover": { color: ui.text } }}>
+              <CloseRoundedIcon sx={{ fontSize: 20 }} />
+            </IconButton>
+          </Tooltip>
         </Box>
         <Typography
-          variant="h5"
-          sx={{
-            fontWeight: 800,
-            color: "white",
-            fontSize: "1.5rem",
-            letterSpacing: "-0.02em",
-            textShadow: "0 2px 8px rgba(0, 0, 0, 0.1)",
-          }}
+          component="h2"
+          sx={{ fontFamily: ui.display, fontWeight: 700, fontSize: "2rem", lineHeight: 1.05, letterSpacing: "0.01em", mt: 0.5 }}
         >
           {trail.name}
         </Typography>
+        {stats && (
+          <Typography sx={{ fontSize: "0.8rem", color: ui.textDim, mt: 0.5 }}>
+            {fmtElevation(stats.topM, units)} → {fmtElevation(stats.bottomM, units)}
+          </Typography>
+        )}
       </Box>
 
-      {/* Stats Grid */}
-      <Box sx={{ p: 3, pt: 0, mt: -2 }}>
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: "1fr 1fr",
-            gap: 1.5,
-            background: "white",
-            borderRadius: "16px",
-            p: 2,
-            boxShadow: "0 4px 24px rgba(0, 0, 0, 0.08)",
-            border: "1px solid rgba(0, 0, 0, 0.04)",
-          }}
-        >
-          {stats.map((stat) => (
-            <Box
-              key={stat.label}
-              sx={{
-                p: 1.5,
-                borderRadius: "12px",
-                background: `${stat.color}08`,
-                border: `1px solid ${stat.color}15`,
-              }}
+      <Box sx={{ overflowY: "auto", minHeight: 0, flex: "1 1 auto" }}>
+        {/* stats */}
+        <Box sx={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 1.5, px: 2.25, py: 1.75 }}>
+          <Stat label="Length" text={stats ? fmtDistance(stats.lengthKm, units) : null} />
+          <Stat label="Vertical" text={stats ? fmtElevation(stats.verticalM, units) : null} />
+          <Stat label="Avg pitch" text={stats ? `${Math.round(stats.avgPitch)} °` : null} color={stats ? pitchColor(stats.avgPitch) : undefined} />
+          <Stat label="Max pitch" text={stats ? `${Math.round(stats.maxPitch)} °` : null} color={stats ? pitchColor(stats.maxPitch) : undefined} />
+        </Box>
+
+        {/* profile */}
+        <Box sx={{ px: 2.25, pb: 1.75 }}>
+          <Box sx={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", mb: 0.75 }}>
+            <Typography sx={eyebrow}>Profile</Typography>
+            <Typography sx={{ fontSize: "0.7rem", color: ui.textMute }}>from lidar · hover to locate</Typography>
+          </Box>
+          {trail.elevationData && stats ? (
+            <ElevationProfile data={trail.elevationData} pitch={stats.pitch} units={units} onHover={onHover} />
+          ) : (
+            <Skeleton variant="rounded" height={170} sx={{ bgcolor: "rgba(255,255,255,0.06)" }} />
+          )}
+        </Box>
+
+        {/* description */}
+        {trail.description && (
+          <Box sx={{ px: 2.25, pb: 2.25 }}>
+            <Typography sx={{ ...eyebrow, mb: 0.75 }}>About</Typography>
+            <Typography sx={{ fontSize: "0.92rem", lineHeight: 1.6, color: "#D3D8DF", whiteSpace: "pre-line" }}>
+              {trail.description}
+            </Typography>
+          </Box>
+        )}
+
+        {bare && (
+          <Box sx={{ px: 2.25, pb: 2 }}>
+            <ButtonBase
+              onClick={onZoomTo}
+              sx={{ width: "100%", py: 1.1, borderRadius: "10px", fontWeight: 600, color: ui.text, background: ui.raised, border: `1px solid ${ui.line}` }}
             >
-              <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, mb: 0.5 }}>
-                <Box sx={{ color: stat.color, display: "flex" }}>
-                  {React.cloneElement(stat.icon, { sx: { fontSize: 14 } })}
-                </Box>
-                <Typography sx={{ fontSize: "0.65rem", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                  {stat.label}
-                </Typography>
-              </Box>
-              <Typography sx={{ fontSize: "1.25rem", fontWeight: 800, color: stat.color }}>
-                {stat.value}
-              </Typography>
-            </Box>
-          ))}
-        </Box>
+              Zoom to line
+            </ButtonBase>
+          </Box>
+        )}
       </Box>
-
-      {/* Description */}
-      <Box sx={{ px: 3, pb: 2 }}>
-        <Typography
-          sx={{
-            fontSize: "0.7rem",
-            fontWeight: 700,
-            textTransform: "uppercase",
-            letterSpacing: "0.1em",
-            color: "#94a3b8",
-            mb: 1,
-          }}
-        >
-          About This Trail
-        </Typography>
-        <Typography
-          sx={{
-            fontSize: "0.9rem",
-            lineHeight: 1.7,
-            color: "#475569",
-          }}
-        >
-          {trail.description}
-        </Typography>
-      </Box>
-
-      {/* Elevation Profile */}
-      <Box sx={{ px: 3, pb: 3, flex: 1 }}>
-        <Typography
-          sx={{
-            fontSize: "0.7rem",
-            fontWeight: 700,
-            textTransform: "uppercase",
-            letterSpacing: "0.1em",
-            color: "#94a3b8",
-            mb: 1.5,
-          }}
-        >
-          Elevation Profile
-        </Typography>
-        <Box
-          sx={{
-            background: "white",
-            borderRadius: "16px",
-            p: 2,
-            boxShadow: "0 4px 24px rgba(0, 0, 0, 0.06)",
-            border: "1px solid rgba(0, 0, 0, 0.04)",
-          }}
-        >
-          <ElevationProfile data={trail.elevationData} onHover={onHover} />
-        </Box>
-      </Box>
-    </Drawer>
+    </Box>
   );
 };
 

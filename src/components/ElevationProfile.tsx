@@ -1,193 +1,157 @@
-
-import React from 'react';
-import { useEffect, useRef, useState } from "react";
-import { Box, useTheme, Typography } from "@mui/material";
+import { useId, useMemo, useState } from "react";
+import { Box, Typography } from "@mui/material";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import type { ElevationPoint, Units } from "../types/map";
+import { PITCH_CLASSES, pitchColor } from "../utils/elevation";
+import { distanceUnit, distanceValue, elevationUnit, elevationValue } from "../utils/format";
+import { ui } from "../theme";
 
 interface ElevationProfileProps {
-  data: Array<{ elevation: number; distance: number; coordinates: [number, number] }>;
+  data: ElevationPoint[];
+  pitch: number[];
+  units: Units;
   onHover: (coordinates: [number, number] | null) => void;
 }
 
-const ElevationProfile = ({ data, onHover }: ElevationProfileProps) => {
-  const [activePoint, setActivePoint] = useState<number | null>(null);
-  const theme = useTheme();
+/** Elevation profile; the line and fill are coloured by pitch along the way. */
+const ElevationProfile = ({ data, pitch, units, onHover }: ElevationProfileProps) => {
+  const uid = useId().replace(/:/g, "");
+  const [active, setActive] = useState<number | null>(null);
 
-  // Calculate slope data
-  const slopeData = data.map((point, index) => {
-    if (index === 0) {
-      return {
-        ...point,
-        slope: 0,
-        color: '#4CAF50',
-      };
-    }
+  const rows = useMemo(
+    () =>
+      data.map((p, i) => ({
+        x: distanceValue(p.distance, units),
+        y: elevationValue(p.elevation, units),
+        pitch: pitch[i] ?? 0,
+        i,
+      })),
+    [data, pitch, units]
+  );
 
-    const elevationChange = point.elevation - data[index - 1].elevation;
-    const distanceChange = (point.distance - data[index - 1].distance) * 1000; // Convert to meters
-    const slope = (elevationChange / distanceChange) * 100; // Calculate percentage slope
+  // one horizontal gradient whose stops follow the pitch class along the line
+  const stops = useMemo(() => {
+    const total = rows[rows.length - 1]?.x || 1;
+    const out: { o: number; c: string }[] = [];
+    let last = "";
+    rows.forEach((r) => {
+      const c = pitchColor(r.pitch);
+      const o = r.x / total;
+      if (c !== last) {
+        if (last) out.push({ o, c: last });
+        out.push({ o, c });
+        last = c;
+      }
+    });
+    out.push({ o: 1, c: last });
+    return out;
+  }, [rows]);
 
-    // Calculate color based on slope with better gradient colors
-    let color;
-    const absSlope = Math.abs(slope);
-    if (absSlope < 5) {
-      color = '#4CAF50'; // Very gentle slope - green
-    } else if (absSlope < 10) {
-      color = '#8BC34A'; // Moderate slope - light green
-    } else if (absSlope < 15) {
-      color = '#FFC107'; // Steeper slope - amber
-    } else if (absSlope < 20) {
-      color = '#FF9800'; // Very steep slope - orange
-    } else {
-      color = '#F44336'; // Extremely steep slope - red
-    }
+  const [lo, hi] = useMemo(() => {
+    const ys = rows.map((r) => r.y);
+    const min = Math.min(...ys);
+    const max = Math.max(...ys);
+    const pad = Math.max(10, (max - min) * 0.08);
+    return [Math.floor(min - pad), Math.ceil(max + pad)];
+  }, [rows]);
 
-    return {
-      ...point,
-      slope,
-      color,
-    };
-  });
-
-  const handleMouseMove = (props: any) => {
-    if (props && props.activeTooltipIndex !== undefined && data[props.activeTooltipIndex]) {
-      setActivePoint(props.activeTooltipIndex);
-      onHover(data[props.activeTooltipIndex].coordinates);
-    }
-  };
-
-  const handleMouseLeave = () => {
-    setActivePoint(null);
-    onHover(null);
-  };
-
-  // Default stroke color when no point is active
-  const defaultStrokeColor = '#2D5A27';
+  const eu = elevationUnit(units);
+  const du = distanceUnit(units);
 
   return (
-    <Box sx={{ width: "100%", height: 220 }}>
-      <ResponsiveContainer width="100%" height="100%">
-        <AreaChart
-          data={slopeData}
-          margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
-          onMouseMove={handleMouseMove}
-          onMouseLeave={handleMouseLeave}
-        >
-          <defs>
-            <linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#2D5A27" stopOpacity={0.4} />
-              <stop offset="95%" stopColor="#2D5A27" stopOpacity={0.05} />
-            </linearGradient>
-            {slopeData.map((point, index) => {
-              if (index === 0) return null;
-              const prevPoint = slopeData[index - 1];
-              if (!prevPoint) return null;
-
-              return (
-                <linearGradient
-                  key={`gradient-${index}`}
-                  id={`colorGradient-${index}`}
-                  x1="0"
-                  y1="0"
-                  x2="1"
-                  y2="0"
-                >
-                  <stop offset="0%" stopColor={prevPoint.color} />
-                  <stop offset="100%" stopColor={point.color} />
-                </linearGradient>
-              );
-            })}
-          </defs>
-          <XAxis
-            dataKey="distance"
-            tickFormatter={(value) => `${value.toFixed(1)}`}
-            stroke="rgba(0, 0, 0, 0.3)"
-            fontSize={11}
-            tickLine={false}
-            axisLine={{ stroke: 'rgba(0, 0, 0, 0.1)' }}
-            label={{ value: 'Distance (km)', position: 'insideBottom', offset: -5, fontSize: 11, fill: 'rgba(0, 0, 0, 0.5)' }}
-          />
-          <YAxis
-            dataKey="elevation"
-            tickFormatter={(value) => `${value}`}
-            stroke="rgba(0, 0, 0, 0.3)"
-            fontSize={11}
-            tickLine={false}
-            axisLine={{ stroke: 'rgba(0, 0, 0, 0.1)' }}
-            label={{ value: 'Elevation (m)', angle: -90, position: 'insideLeft', fontSize: 11, fill: 'rgba(0, 0, 0, 0.5)' }}
-          />
-          <Tooltip
-            content={({ active, payload }) => {
-              if (active && payload && payload.length) {
-                const data = payload[0].payload;
+    <Box>
+      <Box sx={{ width: "100%", height: 170 }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart
+            data={rows}
+            margin={{ top: 8, right: 4, left: 0, bottom: 0 }}
+            onMouseMove={(s) => {
+              const i = typeof s?.activeTooltipIndex === "number" ? s.activeTooltipIndex : Number(s?.activeTooltipIndex);
+              if (Number.isFinite(i) && data[i]) {
+                setActive(i);
+                onHover(data[i].coordinates);
+              }
+            }}
+            onMouseLeave={() => {
+              setActive(null);
+              onHover(null);
+            }}
+          >
+            <defs>
+              <linearGradient id={`stroke-${uid}`} x1="0" y1="0" x2="1" y2="0">
+                {stops.map((s, k) => (
+                  <stop key={k} offset={s.o} stopColor={s.c} />
+                ))}
+              </linearGradient>
+              <linearGradient id={`fill-${uid}`} x1="0" y1="0" x2="1" y2="0">
+                {stops.map((s, k) => (
+                  <stop key={k} offset={s.o} stopColor={s.c} stopOpacity={0.22} />
+                ))}
+              </linearGradient>
+            </defs>
+            <XAxis
+              dataKey="x"
+              type="number"
+              domain={[0, "dataMax"]}
+              tickFormatter={(v: number) => v.toFixed(v < 1 ? 2 : 1)}
+              tick={{ fill: ui.textMute, fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: ui.line }}
+              tickCount={5}
+              unit={` ${du}`}
+            />
+            <YAxis
+              dataKey="y"
+              domain={[lo, hi]}
+              tickFormatter={(v: number) => Math.round(v).toLocaleString()}
+              tick={{ fill: ui.textMute, fontSize: 11 }}
+              tickLine={false}
+              axisLine={false}
+              width={44}
+              tickCount={4}
+            />
+            <Tooltip
+              cursor={{ stroke: "rgba(255,255,255,0.35)", strokeWidth: 1 }}
+              isAnimationActive={false}
+              content={({ active: on, payload }) => {
+                if (!on || !payload?.length) return null;
+                const r = payload[0].payload as (typeof rows)[number];
                 return (
-                  <Box
-                    sx={{
-                      bgcolor: 'rgba(255, 255, 255, 0.98)',
-                      backdropFilter: 'blur(10px)',
-                      p: 1.5,
-                      borderRadius: 1.5,
-                      boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
-                      border: '1px solid rgba(45, 90, 39, 0.2)',
-                      minWidth: 140,
-                    }}
-                  >
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5, gap: 2 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                        Elevation:
-                      </Typography>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: '#2D5A27' }}>
-                        {data.elevation.toFixed(0)}m
-                      </Typography>
-                    </Box>
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5, gap: 2 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                        Distance:
-                      </Typography>
-                      <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                        {data.distance.toFixed(2)}km
-                      </Typography>
-                    </Box>
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                        Slope:
-                      </Typography>
-                      <Typography
-                        variant="caption"
-                        sx={{
-                          fontWeight: 700,
-                          color: data.color,
-                        }}
-                      >
-                        {data.slope ? `${data.slope.toFixed(1)}%` : '0%'}
-                      </Typography>
-                    </Box>
+                  <Box sx={{ px: 1.25, py: 0.9, borderRadius: "8px", background: "#1b2027", border: `1px solid ${ui.lineStrong}`, boxShadow: ui.shadow }}>
+                    <Typography sx={{ fontFamily: ui.display, fontSize: "1rem", fontWeight: 600, lineHeight: 1.1 }}>
+                      {Math.round(r.y).toLocaleString()} {eu}
+                    </Typography>
+                    <Typography sx={{ fontSize: "0.75rem", color: ui.textDim }}>
+                      {r.x.toFixed(2)} {du} ·{" "}
+                      <Box component="span" sx={{ color: pitchColor(r.pitch), fontWeight: 600 }}>
+                        {Math.round(r.pitch)}°
+                      </Box>
+                    </Typography>
                   </Box>
                 );
-              }
-              return null;
-            }}
-            cursor={{ stroke: '#2D5A27', strokeWidth: 1, strokeDasharray: '5 5' }}
-          />
-          <Area
-            type="monotone"
-            dataKey="elevation"
-            stroke={activePoint !== null && slopeData[activePoint]
-              ? slopeData[activePoint].color
-              : defaultStrokeColor}
-            strokeWidth={3}
-            fill="url(#areaGradient)"
-            fillOpacity={1}
-            dot={false}
-            activeDot={{
-              r: 6,
-              stroke: '#fff',
-              strokeWidth: 2,
-              fill: '#2D5A27',
-            }}
-          />
-        </AreaChart>
-      </ResponsiveContainer>
+              }}
+            />
+            <Area
+              type="monotone"
+              dataKey="y"
+              stroke={`url(#stroke-${uid})`}
+              strokeWidth={2.25}
+              fill={`url(#fill-${uid})`}
+              isAnimationActive={false}
+              dot={false}
+              activeDot={{ r: 5, stroke: "#0d1015", strokeWidth: 2, fill: active !== null ? pitchColor(rows[active]?.pitch ?? 0) : ui.accent }}
+            />
+          </AreaChart>
+        </ResponsiveContainer>
+      </Box>
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, mt: 1 }}>
+        {PITCH_CLASSES.map((c) => (
+          <Box key={c.label} sx={{ display: "flex", alignItems: "center", gap: 0.6 }}>
+            <Box sx={{ width: 10, height: 3, borderRadius: 2, background: c.color }} />
+            <Typography sx={{ fontSize: "0.72rem", color: ui.textDim }}>{c.label}</Typography>
+          </Box>
+        ))}
+      </Box>
     </Box>
   );
 };

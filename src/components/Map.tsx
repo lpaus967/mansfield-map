@@ -1,384 +1,379 @@
-import React from "react";
-import {
-  useEffect,
-  useRef,
-  forwardRef,
-  useImperativeHandle,
-  useState,
-} from "react";
-import mapboxgl from "mapbox-gl";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import mapboxgl, { GeolocateControl, NavigationControl, ScaleControl } from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
-import { Box } from "@mui/material";
-import LayerToggle from "./LayerToggle";
+import { Box, useMediaQuery } from "@mui/material";
+import TopBar from "./TopBar";
+import LayerPanel from "./LayerPanel";
+import TrailPanel from "./TrailPanel";
+import MapLegend from "./MapLegend";
 import { useMapLayers } from "../hooks/useMapLayers";
-import {
-  MANSFIELD_CENTER,
-  BASEMAP_STYLES,
-  MapProps,
-  MapRef,
-  BasemapStyle,
-} from "../types/map";
-import { GeolocateControl, NavigationControl } from "mapbox-gl";
+import { sampleProfile } from "../utils/elevation";
+import { calculateDistance } from "../utils/mapUtils";
 import { SnowEffect } from "../utils/snowEffect";
+import {
+  BASEMAP_STYLES,
+  MANSFIELD_CENTER,
+  TRAILS_URL,
+  type BasemapStyle,
+  type LayerVisibility,
+  type MapProps,
+  type Trail,
+  type TrailSummary,
+  type Units,
+} from "../types/map";
+import { glassPanel, ui } from "../theme";
 
-const Map = forwardRef<MapRef, MapProps>(({ token, onTrailClick }, ref) => {
-  const mapContainer = useRef<HTMLDivElement>(null);
+type LineFeature = GeoJSON.Feature<GeoJSON.LineString, Record<string, string>>;
+
+const DEFAULT_LAYERS: LayerVisibility = {
+  trails: true,
+  hillshade: true,
+  contours: true,
+  cliffs: true,
+  snowIndex: true,
+  terrain3d: true,
+  snowfall: false,
+};
+
+const FOG: Record<BasemapStyle, mapboxgl.FogSpecification> = {
+  dark: { color: "#0e1218", "high-color": "#1c2635", "horizon-blend": 0.06, "space-color": "#06080b", "star-intensity": 0.2 },
+  satellite: { color: "#c9d6e3", "high-color": "#5b7fa6", "horizon-blend": 0.05, "space-color": "#0b1220", "star-intensity": 0 },
+  outdoors: { color: "#eef3f7", "high-color": "#9fb6cc", "horizon-blend": 0.06, "space-color": "#dfe7ee", "star-intensity": 0 },
+};
+
+const stored = <T,>(key: string, fallback: T): T => {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? (JSON.parse(v) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const Map = ({ token }: MapProps) => {
+  const container = useRef<HTMLDivElement>(null);
   const map = useRef<mapboxgl.Map | null>(null);
   const hoverMarker = useRef<mapboxgl.Marker | null>(null);
-  const snowEffect = useRef<SnowEffect | null>(null);
-  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(
-    null
-  );
-  const [showTrails, setShowTrails] = useState(true);
-  const [showDEM, setShowDEM] = useState(true);
-  const [showContours, setShowContours] = useState(true);
-  const [show3DTerrain, setShow3DTerrain] = useState(true);
-  const [showSnow, setShowSnow] = useState(false);
-  const [showCliffAreas, setShowCliffAreas] = useState(true);
-  const [showSnowProbability, setShowSnowProbability] = useState(true);
-  const [terrainExaggeration, setTerrainExaggeration] = useState(1.2);
-  const [currentStyle, setCurrentStyle] = useState<BasemapStyle>("dark");
+  const snow = useRef<SnowEffect | null>(null);
+  const scale = useRef<ScaleControl | null>(null);
+  const features = useRef<Record<string, LineFeature>>({});
+  const selectToken = useRef(0);
 
-  const { setupMapLayers, maintainLayerOrder } = useMapLayers(
-    map,
-    token,
-    onTrailClick,
-    setSelectedFeatureId,
-    currentStyle
+  const isMobile = useMediaQuery("(max-width: 640px)");
+  const [style, setStyle] = useState<BasemapStyle>(() => stored("mm.style", "dark"));
+  const [layers, setLayers] = useState<LayerVisibility>(() => ({ ...DEFAULT_LAYERS, ...stored("mm.layers", {}), snowfall: false }));
+  const [exaggeration, setExaggeration] = useState(1.2);
+  const [units, setUnits] = useState<Units>(() => stored("mm.units", "imperial"));
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [trail, setTrail] = useState<Trail | null>(null);
+  const [summaries, setSummaries] = useState<TrailSummary[]>([]);
+
+  // refs mirror state for map event handlers registered once
+  const live = useRef({ style, layers, exaggeration, isMobile });
+  live.current = { style, layers, exaggeration, isMobile };
+
+  useEffect(() => localStorage.setItem("mm.style", JSON.stringify(style)), [style]);
+  useEffect(() => localStorage.setItem("mm.layers", JSON.stringify(layers)), [layers]);
+  useEffect(() => localStorage.setItem("mm.units", JSON.stringify(units)), [units]);
+
+  /** Padding that keeps a framed line clear of the floating panels. */
+  const framePadding = useCallback(
+    () =>
+      live.current.isMobile
+        ? { top: 150, bottom: Math.round(window.innerHeight * 0.5), left: 40, right: 40 }
+        : { top: 80, bottom: 80, left: 400, right: 440 },
+    []
   );
 
-  useImperativeHandle(ref, () => ({
-    updateHoverMarker: (coordinates: [number, number] | null) => {
-      if (!map.current) return;
-      hoverMarker.current?.remove();
-      if (coordinates) {
-        hoverMarker.current = new mapboxgl.Marker({
-          color: "#2D5A27",
-        })
-          .setLngLat(coordinates)
-          .addTo(map.current);
-      }
+  const zoomTo = useCallback(
+    (coords: Array<[number, number]>) => {
+      if (!map.current || coords.length < 2) return;
+      const b = coords.reduce((acc, c) => acc.extend(c), new mapboxgl.LngLatBounds(coords[0], coords[0]));
+      map.current.fitBounds(b, { padding: framePadding(), maxZoom: 16, pitch: live.current.layers.terrain3d ? 55 : 0, duration: 1400 });
     },
-  }));
+    [framePadding]
+  );
 
+  const select = useCallback(
+    (id: string | null, fly = false) => {
+      const ticket = ++selectToken.current;
+      setSelectedRef.current(id);
+      if (!id) {
+        setTrail(null);
+        return;
+      }
+      const f = features.current[id];
+      if (!f) return;
+      const coords = f.geometry.coordinates as Array<[number, number]>;
+      const p = f.properties ?? {};
+      setTrail({
+        id,
+        name: (p.title || "Unnamed line").trim(),
+        description: (p.description || "").trim(),
+        color: p.stroke || ui.accent,
+        coordinates: coords,
+        elevationData: null,
+      });
+      if (fly) zoomTo(coords);
+      sampleProfile(coords, token).then((elevationData) => {
+        if (ticket === selectToken.current) setTrail((t) => (t && t.id === id ? { ...t, elevationData } : t));
+      });
+    },
+    [token, zoomTo]
+  );
+
+  const { setupMapLayers, applyVisibility, setSelected } = useMapLayers(map, token, {
+    onSelect: (f) => select(f ? String(f.properties?.id ?? f.id) : null),
+  });
+  const setSelectedRef = useRef(setSelected);
+  setSelectedRef.current = setSelected;
+
+  const applyTerrain = useCallback((on: boolean, exag: number) => {
+    const m = map.current;
+    if (!m) return;
+    // also clears any terrain the basemap style brings with it
+    m.setTerrain(on && m.getSource("mapbox-dem") ? { source: "mapbox-dem", exaggeration: exag } : null);
+  }, []);
+
+  const onStyleLoaded = useCallback(() => {
+    const m = map.current;
+    if (!m) return;
+    const { style: s, layers: v, exaggeration: e } = live.current;
+    setupMapLayers(s, v);
+    applyTerrain(v.terrain3d, e);
+    m.setFog(FOG[s]);
+  }, [setupMapLayers, applyTerrain]);
+
+  // load line metadata for search and for full-resolution geometry
   useEffect(() => {
-    if (!mapContainer.current || map.current) return;
+    fetch(TRAILS_URL)
+      .then((r) => r.json())
+      .then((fc: GeoJSON.FeatureCollection) => {
+        const byId: Record<string, LineFeature> = {};
+        const list: TrailSummary[] = [];
+        for (const f of fc.features) {
+          if (f.geometry?.type !== "LineString") continue;
+          const p = (f.properties ?? {}) as Record<string, string>;
+          byId[p.id] = f as LineFeature;
+          const c = (f.geometry as GeoJSON.LineString).coordinates as Array<[number, number]>;
+          const lengthKm = c.reduce((s, pt, i) => (i ? s + calculateDistance(c[i - 1], pt) : 0), 0);
+          list.push({ id: p.id, name: (p.title || "Unnamed line").trim(), color: p.stroke || ui.accent, lengthKm });
+        }
+        // several lines share a name (e.g. three "Bypass Chutes")
+        const counts: Record<string, number> = {};
+        for (const t of list) counts[t.name] = (counts[t.name] ?? 0) + 1;
+        for (const t of list) t.duplicate = counts[t.name] > 1;
+        features.current = byId;
+        setSummaries(list);
+      })
+      .catch((e) => console.error("Could not load lines", e));
+  }, []);
 
+  // create the map once
+  useEffect(() => {
+    if (!container.current || map.current) return;
     mapboxgl.accessToken = token;
-
-    map.current = new mapboxgl.Map({
-      container: mapContainer.current,
-      style: BASEMAP_STYLES[currentStyle],
+    const m = new mapboxgl.Map({
+      container: container.current,
+      style: BASEMAP_STYLES[live.current.style],
       center: MANSFIELD_CENTER,
       zoom: 13,
       pitch: 60,
-      bearing: 0,
-      preserveDrawingBuffer: true,
+      bearing: -15,
+      attributionControl: false,
     });
+    map.current = m;
+    m.addControl(new mapboxgl.AttributionControl({ compact: true }), "bottom-right");
+    m.addControl(new NavigationControl({ visualizePitch: true }), "bottom-right");
+    m.addControl(
+      new GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true, showUserHeading: true }),
+      "bottom-right"
+    );
+    scale.current = new ScaleControl({ maxWidth: 110, unit: stored<Units>("mm.units", "imperial") });
+    m.addControl(scale.current, "bottom-left");
 
-    map.current.on("load", () => {
-      setupMapLayers();
-
-      // Enable 3D terrain on load
-      if (map.current) {
-        map.current.setTerrain({
-          source: "mapbox-dem",
-          exaggeration: terrainExaggeration,
-        });
-        // Set pitch for better 3D visualization
-        map.current.easeTo({
-          pitch: 60,
-          duration: 1000,
-        });
-
-        // Initialize snow effect
-        snowEffect.current = new SnowEffect(map.current);
-
-        // Set default layer visibility after a short delay to ensure layers are created
-        setTimeout(() => {
-          if (map.current) {
-            // Show terrain raster layer
-            if (map.current.getLayer("terrain-raster-layer")) {
-              map.current.setLayoutProperty("terrain-raster-layer", "visibility", "visible");
-            }
-            // Show contours
-            if (map.current.getLayer("contours")) {
-              map.current.setLayoutProperty("contours", "visibility", "visible");
-            }
-            // Show cliff areas
-            if (map.current.getLayer("cliff-areas-layer")) {
-              map.current.setLayoutProperty("cliff-areas-layer", "visibility", "visible");
-            }
-            // Show snow probability
-            if (map.current.getLayer("snow-probability-layer")) {
-              map.current.setLayoutProperty("snow-probability-layer", "visibility", "visible");
-            }
-          }
-        }, 100);
-      }
+    m.on("style.load", onStyleLoaded);
+    m.on("load", () => {
+      snow.current = new SnowEffect(m);
     });
-
-    // Add NavigationControl for 3D view manipulation (zoom, pitch, rotation)
-    const navigationControl = new NavigationControl({
-      visualizePitch: true,
-      showZoom: true,
-      showCompass: true,
-    });
-    map.current.addControl(navigationControl, "bottom-right");
-
-    // Add GeolocateControl to the map
-    const geolocateControl = new GeolocateControl({
-      positionOptions: {
-        enableHighAccuracy: true,
-      },
-      trackUserLocation: true,
-      showUserHeading: true,
-    });
-    map.current.addControl(geolocateControl, "bottom-right");
-
     return () => {
-      snowEffect.current?.stop();
-      map.current?.remove();
+      snow.current?.stop();
+      m.remove();
       map.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  // Setup map layers when setupMapLayers changes (after initial load)
+  useEffect(() => scale.current?.setUnit(units), [units]);
+
+  // Esc closes the line panel
   useEffect(() => {
-    if (map.current && map.current.isStyleLoaded()) {
-      setupMapLayers();
-    }
-  }, [setupMapLayers]);
-
-  const handleStyleChange = (style: string) => {
-    if (!map.current) return;
-
-    // Store the current state values (capture current state before async update)
-    const currentZoom = map.current.getZoom();
-    const currentCenter = map.current.getCenter();
-    const currentPitch = map.current.getPitch();
-    const currentBearing = map.current.getBearing();
-    const was3DEnabled = show3DTerrain;
-    const shouldShowTrails = showTrails;
-    const shouldShowDEM = showDEM;
-    const shouldShowContours = showContours;
-    const shouldShowCliffAreas = showCliffAreas;
-    const shouldShowSnowProbability = showSnowProbability;
-
-    setCurrentStyle(style as BasemapStyle);
-    map.current.setStyle(BASEMAP_STYLES[style as BasemapStyle]);
-
-    // Restore the state after the style loads
-    map.current.once("style.load", () => {
-      setupMapLayers();
-      map.current?.setZoom(currentZoom);
-      map.current?.setCenter(currentCenter);
-      map.current?.setPitch(currentPitch);
-      map.current?.setBearing(currentBearing);
-
-      // Restore 3D terrain if it was enabled
-      if (was3DEnabled && map.current) {
-        map.current.setTerrain({
-          source: "mapbox-dem",
-          exaggeration: terrainExaggeration,
-        });
-      }
-    });
-
-    // Wait for map to be idle (all layers loaded) before restoring visibility
-    const restoreVisibility = () => {
-      if (!map.current) return;
-
-      // Check if all required layers exist, if not retry
-      const requiredLayers = ["trails-line", "trails-line-border", "terrain-raster-layer", "contours", "cliff-areas-layer", "snow-probability-layer"];
-      const allLayersExist = requiredLayers.every(layerId => map.current?.getLayer(layerId));
-
-      if (!allLayersExist) {
-        // Layers not ready yet, retry after a short delay
-        setTimeout(restoreVisibility, 50);
-        return;
-      }
-
-      // All layers exist, restore visibility using captured state values
-      // Restore trails visibility
-      if (shouldShowTrails) {
-        if (map.current.getLayer("trails-line")) {
-          map.current.setLayoutProperty("trails-line", "visibility", "visible");
-        }
-        if (map.current.getLayer("trails-line-border")) {
-          map.current.setLayoutProperty("trails-line-border", "visibility", "visible");
-        }
-      }
-
-      // Restore terrain visibility
-      if (shouldShowDEM) {
-        if (map.current.getLayer("terrain-raster-layer")) {
-          map.current.setLayoutProperty("terrain-raster-layer", "visibility", "visible");
-        }
-      }
-
-      // Restore contours visibility
-      if (shouldShowContours) {
-        if (map.current.getLayer("contours")) {
-          map.current.setLayoutProperty("contours", "visibility", "visible");
-        }
-      }
-
-      // Restore cliff areas visibility
-      if (shouldShowCliffAreas) {
-        if (map.current.getLayer("cliff-areas-layer")) {
-          map.current.setLayoutProperty("cliff-areas-layer", "visibility", "visible");
-        }
-      }
-
-      // Restore snow probability visibility
-      if (shouldShowSnowProbability) {
-        if (map.current.getLayer("snow-probability-layer")) {
-          map.current.setLayoutProperty("snow-probability-layer", "visibility", "visible");
-        }
-      }
-
-      maintainLayerOrder();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !(e.target instanceof HTMLInputElement)) select(null);
     };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [select]);
 
-    // Use idle event to ensure all layers are loaded
-    map.current.once("idle", restoreVisibility);
+  const handleStyleChange = (s: BasemapStyle) => {
+    if (s === style || !map.current) return;
+    setStyle(s);
+    live.current.style = s;
+    map.current.setStyle(BASEMAP_STYLES[s]); // "style.load" rebuilds our layers
   };
 
-  const handleTrailsToggle = (checked: boolean) => {
-    setShowTrails(checked);
-    map.current?.setLayoutProperty(
-      "trails-line",
-      "visibility",
-      checked ? "visible" : "none"
-    );
-    map.current?.setLayoutProperty(
-      "trails-line-border",
-      "visibility",
-      checked ? "visible" : "none"
-    );
-    maintainLayerOrder();
-  };
-
-  const handleDEMToggle = (checked: boolean) => {
-    setShowDEM(checked);
-    // Hide the old terrain-dem layer
-    map.current?.setLayoutProperty(
-      "terrain-dem",
-      "visibility",
-      "none"
-    );
-    // Show/hide the new terrain raster layer
-    map.current?.setLayoutProperty(
-      "terrain-raster-layer",
-      "visibility",
-      checked ? "visible" : "none"
-    );
-    maintainLayerOrder();
-  };
-
-  const handleContoursToggle = (checked: boolean) => {
-    setShowContours(checked);
-    map.current?.setLayoutProperty(
-      "contours",
-      "visibility",
-      checked ? "visible" : "none"
-    );
-    maintainLayerOrder();
-  };
-
-  const handle3DTerrainToggle = (checked: boolean) => {
-    setShow3DTerrain(checked);
-    if (!map.current) return;
-
-    if (checked) {
-      // Enable 3D terrain
-      map.current.setTerrain({
-        source: "mapbox-dem",
-        exaggeration: terrainExaggeration,
-      });
-      // Animate to a tilted view for better 3D visualization
-      map.current.easeTo({
-        pitch: 60,
-        duration: 1000,
-      });
+  const handleLayerChange = (key: keyof LayerVisibility, value: boolean) => {
+    const next = { ...layers, [key]: value };
+    setLayers(next);
+    live.current.layers = next;
+    const m = map.current;
+    if (!m) return;
+    if (key === "terrain3d") {
+      applyTerrain(value, exaggeration);
+      m.easeTo({ pitch: value ? 60 : 0, duration: 900 });
+    } else if (key === "snowfall") {
+      if (value) snow.current?.start(150);
+      else snow.current?.stop();
     } else {
-      // Disable 3D terrain
-      map.current.setTerrain(null);
-      // Return to flat view
-      map.current.easeTo({
-        pitch: 0,
-        duration: 1000,
-      });
+      applyVisibility(next);
     }
   };
 
-  const handleTerrainExaggerationChange = (value: number) => {
-    setTerrainExaggeration(value);
-    if (map.current && show3DTerrain) {
-      map.current.setTerrain({
-        source: "mapbox-dem",
-        exaggeration: value,
-      });
+  const handleExaggeration = (v: number) => {
+    setExaggeration(v);
+    if (layers.terrain3d) applyTerrain(true, v);
+  };
+
+  const handleProfileHover = useCallback((c: [number, number] | null) => {
+    const m = map.current;
+    if (!m) return;
+    if (!c) {
+      hoverMarker.current?.remove();
+      hoverMarker.current = null;
+      return;
     }
-  };
-
-  const handleSnowToggle = (checked: boolean) => {
-    setShowSnow(checked);
-    if (checked) {
-      snowEffect.current?.start(150);
-    } else {
-      snowEffect.current?.stop();
+    if (!hoverMarker.current) {
+      const el = document.createElement("div");
+      el.className = "profile-marker";
+      hoverMarker.current = new mapboxgl.Marker({ element: el });
     }
-  };
+    hoverMarker.current.setLngLat(c).addTo(m);
+  }, []);
 
-  const handleCliffAreasToggle = (checked: boolean) => {
-    setShowCliffAreas(checked);
-    map.current?.setLayoutProperty(
-      "cliff-areas-layer",
-      "visibility",
-      checked ? "visible" : "none"
-    );
-  };
+  const closeTrail = useCallback(() => select(null), [select]);
+  const zoomToTrail = useCallback(() => trail && zoomTo(trail.coordinates), [trail, zoomTo]);
+  const showLegend = !layersOpen && (layers.cliffs || layers.snowIndex) && !(isMobile && trail);
 
-  const handleSnowProbabilityToggle = (checked: boolean) => {
-    setShowSnowProbability(checked);
-    map.current?.setLayoutProperty(
-      "snow-probability-layer",
-      "visibility",
-      checked ? "visible" : "none"
-    );
-    maintainLayerOrder();
-  };
+  const layerPanel = useMemo(
+    () => (
+      <LayerPanel
+        token={token}
+        style={style}
+        onStyleChange={handleStyleChange}
+        layers={layers}
+        onLayerChange={handleLayerChange}
+        exaggeration={exaggeration}
+        onExaggerationChange={handleExaggeration}
+        units={units}
+        onUnitsChange={setUnits}
+        bare={isMobile}
+      />
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [token, style, layers, exaggeration, units, isMobile]
+  );
 
   return (
-    <Box sx={{ position: "relative", width: "100%", height: "100%" }}>
-      <Box ref={mapContainer} sx={{ position: "absolute", inset: 0 }} />
+    <Box sx={{ position: "relative", width: "100%", height: "100%", background: "#0b0e12" }}>
+      <Box ref={container} sx={{ position: "absolute", inset: 0 }} />
 
-      <LayerToggle
-        currentStyle={currentStyle}
-        onStyleChange={handleStyleChange}
-        showTrails={showTrails}
-        showDEM={showDEM}
-        showContours={showContours}
-        show3DTerrain={show3DTerrain}
-        showSnow={showSnow}
-        showCliffAreas={showCliffAreas}
-        showSnowProbability={showSnowProbability}
-        terrainExaggeration={terrainExaggeration}
-        onTrailsToggle={handleTrailsToggle}
-        onDEMToggle={handleDEMToggle}
-        onContoursToggle={handleContoursToggle}
-        on3DTerrainToggle={handle3DTerrainToggle}
-        onSnowToggle={handleSnowToggle}
-        onCliffAreasToggle={handleCliffAreasToggle}
-        onSnowProbabilityToggle={handleSnowProbabilityToggle}
-        onTerrainExaggerationChange={handleTerrainExaggerationChange}
-      />
+      {/* left column: brand, search, layers */}
+      <Box
+        sx={{
+          position: "absolute",
+          top: isMobile ? 10 : 16,
+          left: isMobile ? 10 : 16,
+          right: isMobile ? 10 : "auto",
+          width: isMobile ? "auto" : 352,
+          bottom: isMobile ? "auto" : 16,
+          display: "flex",
+          flexDirection: "column",
+          gap: 1.25,
+          pointerEvents: "none",
+          zIndex: 3,
+          "& > *": { pointerEvents: "auto" },
+        }}
+      >
+        <TopBar
+          trails={summaries}
+          units={units}
+          onPick={(id) => {
+            select(id, true);
+            if (isMobile) setLayersOpen(false);
+          }}
+          layersOpen={layersOpen}
+          onToggleLayers={() => setLayersOpen((o) => !o)}
+        />
+        {layersOpen && !isMobile && <Box sx={{ minHeight: 0, flex: "0 1 auto", display: "flex", flexDirection: "column" }}>{layerPanel}</Box>}
+      </Box>
+
+      {/* line details: floating card on desktop, bottom sheet on mobile */}
+      {trail && !(isMobile && layersOpen) && (
+        <Box
+          sx={
+            isMobile
+              ? {
+                  ...glassPanel,
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  maxHeight: "58%",
+                  borderRadius: "18px 18px 0 0",
+                  display: "flex",
+                  flexDirection: "column",
+                  zIndex: 4,
+                }
+              : { position: "absolute", top: 16, right: 16, width: 392, maxHeight: "calc(100% - 200px)", display: "flex", flexDirection: "column", zIndex: 3 }
+          }
+        >
+          {isMobile && <Box sx={{ width: 36, height: 4, borderRadius: 2, background: ui.lineStrong, mx: "auto", mt: 1 }} />}
+          <TrailPanel
+            trail={trail}
+            units={units}
+            onClose={closeTrail}
+            onHover={handleProfileHover}
+            onZoomTo={zoomToTrail}
+            bare={isMobile}
+          />
+        </Box>
+      )}
+
+      {/* mobile layers sheet */}
+      {isMobile && layersOpen && (
+        <Box
+          sx={{
+            ...glassPanel,
+            background: "rgba(13,16,21,0.92)",
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            maxHeight: "68%",
+            borderRadius: "18px 18px 0 0",
+            display: "flex",
+            flexDirection: "column",
+            zIndex: 4,
+          }}
+        >
+          <Box sx={{ width: 36, height: 4, borderRadius: 2, background: ui.lineStrong, mx: "auto", mt: 1, flexShrink: 0 }} />
+          <Box sx={{ overflowY: "auto" }}>{layerPanel}</Box>
+        </Box>
+      )}
+
+      {showLegend && <MapLegend cliffs={layers.cliffs} snow={layers.snowIndex} mobile={isMobile} />}
     </Box>
   );
-});
-
-Map.displayName = "Map";
+};
 
 export default Map;
